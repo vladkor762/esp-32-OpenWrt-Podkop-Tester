@@ -1,1 +1,13 @@
-{"admin/services/openwrt-pult":{"title":"TesterTool","order":75,"action":{"type":"view","path":"openwrt-pult/settings"},"depends":{"acl":["luci-app-openwrt-pult"],"fs":{"/usr/libexec/rpcd/openwrt-pult":"executable"}}}}
+{
+  "admin/services/TesterTool": {
+    "title": "TesterTool",
+    "order": 75,
+    "action": { "type": "view", "path": "openwrt-pult/settings" },
+    "depends": { "acl": ["luci-app-openwrt-pult"], "fs": { "/usr/libexec/rpcd/openwrt-pult": "executable" } }
+  },
+  "admin/services/TesterTool/secrets": {
+    "auth": { "methods": ["cookie:sysauth_https"], "login": false },
+    "depends": { "acl": ["luci-app-openwrt-pult"] },
+    "action": { "type": "function", "module": "luci.testertool_secrets", "function": "reveal", "post": true }
+  }
+}

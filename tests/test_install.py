@@ -13,6 +13,7 @@ TARGETS = (
     "/usr/libexec/rpcd/openwrt-pult",
     "/usr/share/luci/menu.d/luci-app-openwrt-pult.json",
     "/usr/share/rpcd/acl.d/luci-app-openwrt-pult.json",
+    "/usr/share/ucode/luci/testertool_secrets.uc",
     "/www/luci-static/resources/view/openwrt-pult/settings.js",
 )
 TEST_PATHS = ("/etc/", "/usr/libexec/", "/usr/sbin/openwrt-pultctl", "/usr/share/", "/www/luci-static/", "/var/lock/", "/tmp/luci-indexcache")
@@ -33,6 +34,19 @@ class InstallWithMocks(unittest.TestCase):
             source = (ROUTER / file).read_text()
             source = re.sub("|".join(map(re.escape, TEST_PATHS)), lambda m: str(self.root) + m[0], source)
             source = source.replace("PATH=/usr", f"PATH={self.bin}:/usr")
+            if file == "install.sh":
+                source = source.replace("command -v", "mock_command -v")
+                source = source.replace("export PATH", """export PATH
+mock_command() {
+  case "$2" in
+    openssl|timeout)
+      if [ "${MISSING_OPENSSL:-0}" = 1 ] && [ "$2" = openssl ] && [ ! -f "$ROOT/deps-installed" ]; then
+        return 1
+      fi;;
+  esac
+  command "$@"
+}
+""")
             (self.stage / file).write_text(source)
         (self.stage / "cudy-api.cgi").write_text("#!/bin/sh\n")
         for path in TARGETS:
@@ -50,6 +64,9 @@ case "$1" in
  stop) rm -f "$ROOT/running";;
  enable) touch "$ROOT/enabled";;
  disable) rm -f "$ROOT/enabled";;
+ running) [ -f "$ROOT/running" ];;
+ enabled) [ -f "$ROOT/enabled" ];;
+ restart) touch "$ROOT/running";;
 esac
 """)
         self.fixture(self.root / "etc/init.d/podkop", 'exit 0')
@@ -59,6 +76,9 @@ esac
             "uci": """case "$*" in
  *'show network') printf '%s\\n' network.lan=interface network.guest=interface network.wan=interface;;
  *'show wireless') printf '%s\\n' 'wireless.@wifi-iface[0]=wifi-iface';;
+ *'get wireless.@wifi-iface[0]') echo wifi-iface;;
+ *'get wireless.@wifi-iface[0].encryption') echo psk2;;
+ *'get wireless.@wifi-iface[0].key') echo mock-network-secret;;
  *'get wireless.@wifi-iface[0].mode') echo ap;;
  *'get wireless.@wifi-iface[0].device') echo radio0;;
  *'get wireless.radio0.band') echo 2g;;
@@ -85,6 +105,7 @@ echo '{"ok":true}'""",
             "ping": "exit 0",
             "ip": "exit 0",
             "sleep": "exit 0",
+            "apk": 'echo "$*" >> "$ROOT/apk_calls"; [ "$1" != add ] || touch "$ROOT/deps-installed"', 
         }
         for name, body in fixtures.items():
             self.fixture(self.bin / name, body)
@@ -118,7 +139,8 @@ echo '{"ok":true}'""",
             proc = subprocess.run(["sh", rpc, *args], input=data, text=True, capture_output=True,
                                   env={**os.environ, "ROOT": str(self.root)}, check=True)
             return json.loads(proc.stdout)
-        self.assertIn("set_network", call("list"))
+        self.assertIn("configure", call("list"))
+        self.assertNotIn("reveal", call("list"))
         status = call("call", "info")
         self.assertEqual(status["network"], "lan")
         self.assertTrue(status["token_set"])
@@ -126,13 +148,30 @@ echo '{"ok":true}'""",
         self.assertIn("BEGIN CERTIFICATE", status["certificate"])
         networks = {x["name"]: x for x in call("call", "networks")["networks"]}
         self.assertEqual(set(networks), {"lan", "guest"})
-        self.assertEqual(networks["lan"]["ssids"], ["Test-2G"])
-        self.assertFalse(call("call", "set_network", data='{"network":"wan"}')["ok"])
-        self.assertFalse(call("call", "set_network", data='{"network":"lan; reboot"}')["ok"])
-        self.assertTrue(call("call", "set_network", data='{"network":"guest"}')["ok"])
-        old = call("call", "reveal")["token"]
+        self.assertEqual(networks["lan"]["ssids"], [{"id":"@wifi-iface[0]", "name":"Test-2G", "open":False}])
+        self.assertFalse(call("call", "configure", data='{"network":"wan"}')["ok"])
+        self.assertFalse(call("call", "configure", data='{"network":"lan; reboot"}')["ok"])
+        self.assertTrue(call("call", "configure", data='{"network":"guest"}')["ok"])
+        cfg = self.root / "etc/cudy-remote"
+        ctl = self.root / "usr/sbin/openwrt-pultctl"
+        self.assertEqual(self.run_script(str(ctl), "secret-wifi").returncode, 1)
+        self.assertTrue(call("call", "configure", data='{"network":"lan","profile":"@wifi-iface[0]"}')["ok"])
+        self.assertEqual(self.run_script(str(ctl), "secret-wifi").stdout, "mock-network-secret")
+        self.assertNotIn("mock-network-secret", json.dumps(call("call", "info")))
+        self.assertFalse(call("call", "reveal")["ok"])
+        self.assertFalse(call("call", "service", data='{"action":"stop; reboot"}')["ok"])
+        self.assertTrue(call("call", "service", data='{"action":"stop"}')["ok"])
+        self.assertFalse(call("call", "info")["running"])
+        self.assertTrue(call("call", "service", data='{"action":"disable"}')["ok"])
+        self.assertFalse(call("call", "info")["enabled"])
+        old = (cfg/"token").read_text()
         self.assertEqual(call("call", "rotate"), {"ok": True})
-        self.assertNotEqual(call("call", "reveal")["token"], old)
+        self.assertNotEqual((cfg/"token").read_text(), old)
+
+    def test_installs_only_missing_packages(self):
+        install = self.install(MISSING_OPENSSL="1")
+        self.assertEqual(install.returncode, 0, install.stderr)
+        self.assertEqual((self.root / "apk_calls").read_text().splitlines(), ["update", "add openssl-util"])
 
     def test_refuses_wan_mismatched_address_and_public_address(self):
         for args in ((IP, "wan", "wan"), ("192.168.2.9", "wan", "lan"), ("8.8.8.8",)):
@@ -154,6 +193,7 @@ echo '{"ok":true}'""",
         token = (cfg / "token").read_text()
         self.assertRegex(token.strip(), r"^[0-9a-f]{64}$")
         self.assertNotIn(token.strip(), install.stdout + install.stderr)
+        self.assertFalse((self.root / "apk_calls").exists())
         self.assertEqual((cfg / "token").stat().st_mode & 0o777, 0o600)
         self.assertEqual((cfg / "www/cgi-bin/pult").stat().st_mode & 0o777, 0o755)
         self.assertEqual((cfg / "source_subnet").read_text().strip(), IP + "/24")

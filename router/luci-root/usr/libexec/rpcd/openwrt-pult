@@ -1,5 +1,4 @@
 #!/bin/sh
-# rpcd exec plugin; every privileged operation has its own LuCI ACL method.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
@@ -16,45 +15,41 @@ network_ip(){
   printf '%s\n' "$1"
 }
 ssids(){
-  for s in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
-    printf '%s\n' "$s" | grep -Eq '^([A-Za-z0-9_-]+|@wifi-iface\[[0-9]+\])$' || continue
-    [ "$(uci -q get "wireless.$s.mode")" = ap ] || continue
-    [ "$(uci -q get "wireless.$s.disabled")" != 1 ] || continue
-    radio=$(uci -q get "wireless.$s.device")
-    pult_name "$radio" || continue
-    [ "$(uci -q get "wireless.$radio.disabled")" != 1 ] || continue
-    band=$(uci -q get "wireless.$radio.band")
-    [ -n "$band" ] || band=$(uci -q get "wireless.$radio.hwmode")
-    case "$band" in 2g|11g) :;; *) continue;; esac
-    nets=$(uci -q get "wireless.$s.network")
-    case " $nets " in *" $1 "*) :;; *) continue;; esac
-    ssid=$(uci -q get "wireless.$s.ssid")
-    [ -n "$ssid" ] && [ "${#ssid}" -le 32 ] || continue
-    jq -cn --arg s "$ssid" '$s'
-  done | jq -cs 'unique'
+  pult_wifi_ids "$1" | while IFS= read -r id; do
+    ssid=$(pult_wifi_ssid "$id") || continue
+    open=false
+    [ "$(uci -q get "wireless.$id.encryption")" != none ] || open=true
+    jq -cn --arg id "$id" --arg s "$ssid" --argjson open "$open" '{id:$id,name:$s,open:$open}'
+  done | jq -cs .
+}
+bounded_body(){
+  head -c 8193 | jq -ce 'select(type=="object")' 2>/dev/null
 }
 case "${1:-}" in
 list)
-  printf '%s\n' '{"info":{},"networks":{},"reveal":{},"rotate":{},"set_network":{"network":"String"}}'
+  printf '%s\n' '{"info":{},"networks":{},"rotate":{},"configure":{"network":"String","profile":"String"},"service":{"action":"String"}}'
   ;;
 call)
   case "${2:-}" in
   info)
-    network= ip= running=false token_set=false
+    network= ip= running=false enabled=false token_set=false secrets_web=false ssid_profile= ssid= cert=
     [ ! -r "$cfg/network" ] || IFS= read -r network < "$cfg/network"
     [ ! -r "$cfg/ip" ] || IFS= read -r ip < "$cfg/ip"
     pult_name "$network" || network=
     pult_private_ip "$ip" || ip=
-    if [ -r "$cfg/token" ] && grep -qEx '[a-f0-9]{64}' "$cfg/token"; then token_set=true; fi
+    ssid_profile=$(pult_current_wifi "$network") || ssid_profile=
+    [ -z "$ssid_profile" ] || ssid=$(pult_wifi_ssid "$ssid_profile")
+    pult_api_key >/dev/null 2>&1 && token_set=true
+    [ ! -r /usr/share/ucode/luci/testertool_secrets.uc ] || secrets_web=true
     "$pult_service" running >/dev/null 2>&1 && running=true
-    cert=
+    "$pult_service" enabled >/dev/null 2>&1 && enabled=true
     if [ -r "$cfg/server.crt" ]; then
       cert=$(head -c 2600 "$cfg/server.crt")
       case "$cert" in '-----BEGIN CERTIFICATE-----'*'-----END CERTIFICATE-----') :;; *) cert=;; esac
     fi
-    jq -cn --arg n "$network" --arg ip "$ip" --arg cert "$cert" \
-      --argjson running "$running" --argjson key "$token_set" \
-      '{ok:true,network:$n,ip:$ip,certificate:$cert,running:$running,token_set:$key}'
+    jq -cn --arg n "$network" --arg ip "$ip" --arg cert "$cert" --arg id "$ssid_profile" --arg ssid "$ssid" \
+      --argjson running "$running" --argjson enabled "$enabled" --argjson key "$token_set" --argjson web "$secrets_web" \
+      '{ok:true,network:$n,ip:$ip,certificate:$cert,ssid_profile:$id,ssid:$ssid,running:$running,enabled:$enabled,token_set:$key,secrets_web:$web}'
     ;;
   networks)
     for n in $(uci -q show network | sed -n 's/^network\.\([A-Za-z0-9_-]*\)=interface$/\1/p'); do
@@ -63,23 +58,24 @@ call)
         '{name:$n,ip:$ip,ssids:$ssids}'
     done | jq -cs '{ok:true,networks:.}'
     ;;
-  reveal)
-    token=
-    [ ! -r "$cfg/token" ] || IFS= read -r token < "$cfg/token"
-    if [ "${#token}" -eq 64 ] && printf '%s\n' "$token" | grep -qEx '[a-f0-9]{64}'; then
-      printf '%s' "$token" | jq -Rc '{ok:true,token:.}'
-    else fail token_unavailable; fi
-    ;;
   rotate)
     if "$ctl" rotate </dev/null >/dev/null 2>&1; then ack; else fail rotate_failed; fi
     ;;
-  set_network)
-    raw=$(head -c 8193)
-    [ "${#raw}" -le 8192 ] || { fail invalid_network; exit 0; }
-    network=$(printf '%s' "$raw" | jq -er '.network | strings' 2>/dev/null) ||
+  configure)
+    raw=$(bounded_body) || { fail invalid_network; exit 0; }
+    network=$(printf '%s' "$raw" | jq -er '.network | strings') ||
+      { fail invalid_network; exit 0; }
+    profile=$(printf '%s' "$raw" | jq -er '.profile // "" | strings') ||
       { fail invalid_network; exit 0; }
     network_ip "$network" >/dev/null || { fail invalid_network; exit 0; }
-    if "$ctl" network "$network" </dev/null >/dev/null 2>&1; then ack; else fail bind_failed; fi
+    if "$ctl" network "$network" "$profile" </dev/null >/dev/null 2>&1; then ack; else fail bind_failed; fi
+    ;;
+  service)
+    raw=$(bounded_body) || { fail invalid_action; exit 0; }
+    action=$(printf '%s' "$raw" | jq -er '.action | strings') ||
+      { fail invalid_action; exit 0; }
+    case "$action" in start|stop|restart|enable|disable) :;; *) fail invalid_action; exit 0;; esac
+    if "$ctl" service "$action" </dev/null >/dev/null 2>&1; then ack; else fail service_failed; fi
     ;;
   *) fail unknown_method;;
   esac

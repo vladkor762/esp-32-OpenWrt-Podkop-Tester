@@ -13,7 +13,7 @@ if [ -x /etc/init.d/cudy-remote ]; then
 fi
 rm -f /etc/init.d/cudy-remote /usr/libexec/openwrt-pult-common.sh /usr/sbin/openwrt-pultctl \
   /usr/libexec/rpcd/openwrt-pult /usr/share/luci/menu.d/luci-app-openwrt-pult.json \
-  /usr/share/rpcd/acl.d/luci-app-openwrt-pult.json /www/luci-static/resources/view/openwrt-pult/settings.js
+  /usr/share/rpcd/acl.d/luci-app-openwrt-pult.json /usr/share/ucode/luci/testertool_secrets.uc /www/luci-static/resources/view/openwrt-pult/settings.js
 rm -rf /etc/cudy-remote
 rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
 if [ -x /etc/init.d/rpcd ]; then /etc/init.d/rpcd restart; fi

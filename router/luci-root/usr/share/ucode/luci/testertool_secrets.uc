@@ -1,0 +1,49 @@
+import { readfile, popen } from 'fs';
+
+function respond(http, code, reason, data) {
+	http.status(code, reason);
+	http.header('Cache-Control', 'no-store');
+	http.header('X-Content-Type-Options', 'nosniff');
+	http.prepare_content('application/json');
+	http.write(sprintf('%J', data));
+}
+
+export function reveal(env) {
+	const h = env.http, c = env.ctx;
+	const grant = c.authacl?.['access-group']?.['luci-app-openwrt-pult'];
+	// uhttpd supplies HTTPS from the actual TLS connection, not a request header.
+	if (h.getenv('HTTPS') != 'on' || h.getenv('REQUEST_METHOD') != 'POST' ||
+	    length(h.getenv('QUERY_STRING') ?? '') ||
+	    c.authuser != 'root' || !c.authsession ||
+	    c.authsession != h.getcookie('sysauth_https') || !grant || !('write' in grant) ||
+	    !c.authtoken || h.formvalue('token') != c.authtoken) {
+		respond(h, 403, 'Forbidden', { ok: false, error: 'forbidden' });
+		return;
+	}
+	const field = h.formvalue('field');
+	let value;
+	if (field == 'api_key') {
+		value = trim(readfile('/etc/cudy-remote/token') ?? '');
+		if (!match(value, /^[a-f0-9]{64}$/))
+			value = null;
+	}
+	else if (field == 'wifi_password') {
+		const proc = popen('/usr/sbin/openwrt-pultctl secret-wifi', 'r');
+		if (proc) {
+			value = proc.read('all');
+			if (proc.close() != 0 || length(value ?? '') > 63)
+				value = null;
+			else
+				value ??= '';
+		}
+	}
+	else {
+		respond(h, 400, 'Bad Request', { ok: false, error: 'invalid_field' });
+		return;
+	}
+	if (type(value) != 'string') {
+		respond(h, 404, 'Not Found', { ok: false, error: 'unavailable' });
+		return;
+	}
+	respond(h, 200, 'OK', { ok: true, value });
+}

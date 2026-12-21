@@ -4,154 +4,238 @@
 'require ui';
 
 const object = 'openwrt-pult';
-const info = rpc.declare({ object, method: 'info', reject: true });
-const networks = rpc.declare({ object, method: 'networks', reject: true });
-const reveal = rpc.declare({ object, method: 'reveal', reject: true });
-const rotate = rpc.declare({ object, method: 'rotate', reject: true });
-const bind = rpc.declare({ object, method: 'set_network', params: ['network'], reject: true });
+const getInfo = rpc.declare({object, method:'info', reject:true});
+const getNetworks = rpc.declare({object, method:'networks', reject:true});
+const configure = rpc.declare({object, method:'configure', params:['network','profile'], reject:true});
+const service = rpc.declare({object, method:'service', params:['action'], reject:true});
+const rotate = rpc.declare({object, method:'rotate', reject:true});
 
-function requireSuccess(response) {
-	if (!response || response.ok !== true)
-		throw new Error(response && response.error || 'unavailable');
-	return response;
+const css = [
+	'#tt-view{max-width:76rem;margin-inline:auto}',
+	'#tt-view .tt-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,23rem),1fr));gap:1rem}',
+	'#tt-view .tt-card{min-width:0;margin:0;padding:1.15rem;border:1px solid currentColor;border-color:color-mix(in srgb,currentColor 22%, transparent);border-radius:.7rem}',
+	'#tt-view .tt-card h3{margin:0 0 .7rem}',
+	'#tt-view .tt-wide{grid-column:1/-1}',
+	'#tt-view .tt-row{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin:.35rem 0 .6rem}',
+	'#tt-view .tt-field{margin-block:.65rem;min-width:0}',
+	'#tt-view .tt-field label{font-weight:bold;display:block;margin-bottom:.3rem}',
+	'#tt-view .tt-value{min-width:0;flex:1 1 11rem;font-family:monospace;width:100%;margin:0}',
+	'#tt-view .tt-chip{display:inline-block;border:1px solid currentColor;border-radius:99px;padding:.2rem .55rem}',
+	'#tt-view .tt-hint{margin:.5rem 0 0;font-size:.95em}',
+	'#tt-view .tt-notice:not(:empty){margin:.65rem 0;padding:.6rem;border-inline-start:3px solid currentColor}',
+	'#tt-view textarea{resize:vertical;min-height:6rem;width:100%;font-family:monospace}'
+].join('\n');
+
+function ok(data) {
+	if (!data || data.ok !== true) throw new Error(data && data.error || 'unavailable');
+	return data;
+}
+function button(label, fn, cls) {
+	const el = E('button', { type:'button', class:'btn cbi-button' + (cls ? ' ' + cls : '') }, label);
+	el.addEventListener('click', fn);
+	return el;
+}
+function row(children) { return E('div', {class:'tt-row'}, children); }
+function hint(text) { return E('p', {class:'tt-hint'}, text); }
+function card(title, children, wide) {
+	return E('section', {class:'cbi-section tt-card' + (wide ? ' tt-wide' : '')}, [E('h3', {}, title), ...children]);
+}
+function field(id, label, content) {
+	return E('div', {class:'tt-field'}, [E('label', {for:id}, label), content]);
+}
+function textInput(id, type) {
+	return E('input', {id, type:type || 'text', class:'cbi-input-text tt-value',
+		readonly:'readonly', autocomplete:'off', spellcheck:'false'});
+}
+function option(id, label) { return E('option', {value:id}, label); }
+function select(id) { return E('select', {id, class:'cbi-input-select'}); }
+
+async function copyField(input) {
+	if (window.isSecureContext && navigator.clipboard) {
+		try { await navigator.clipboard.writeText(input.value); return true; } catch (_) {}
+	}
+	input.focus();
+	input.select();
+	if (input.setSelectionRange) input.setSelectionRange(0, input.value.length);
+	try { return document.execCommand('copy'); } catch (_) { return false; }
 }
 
-function failure(title) {
-	ui.addNotification(null, E('p', {}, title), 'danger');
+function confirm(title, message, action, fn) {
+	const yes = button(action, () => { ui.hideModal(); fn(); }, 'cbi-button-negative');
+	const no = button('Отмена', () => ui.hideModal());
+	ui.showModal(title, [E('p', {}, message), row([no, yes])]);
 }
 
-function textbox(value, attrs) {
-	return E('input', Object.assign({
-		type: 'text', class: 'cbi-input-text', readonly: 'readonly', spellcheck: 'false',
-		autocomplete: 'off', style: 'width:100%;font-family:monospace',
-		value
-	}, attrs || {}));
-}
-
-function section(title, content) {
-	return E('div', { class: 'cbi-section' }, [E('h3', {}, title), ...content]);
+async function secretRequest(field) {
+	const reply = await fetch(L.url('admin', 'services', 'TesterTool', 'secrets'), {
+		method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error',
+		body:new URLSearchParams({token:L.session.getToken(), field})
+	});
+	if (!reply.ok) throw new Error('secret_unavailable');
+	const result = ok(await reply.json());
+	if (typeof result.value !== 'string') throw new Error('invalid_secret');
+	return result.value;
 }
 
 return view.extend({
 	load() {
-		return Promise.all([info().then(requireSuccess), networks().then(requireSuccess)])
-			.catch(() => null);
+		return Promise.all([getInfo().then(ok), getNetworks().then(ok)]).catch(() => null);
 	},
-
 	render(data) {
-		const title = E('h2', {}, 'TesterTool');
-		if (!data)
-			return E('div', {}, [title, E('div', { class: 'alert-message warning' },
-				'Сервис TesterTool не отвечает. Проверьте установку модуля rpcd и права доступа.')]);
+		const host = E('div', {id:'tt-view'}, [
+			E('style', {}, css),
+			E('h2', {}, 'TesterTool'),
+			hint('Управление сервисом OpenWrt и параметры подключения ESP32.')
+		]);
+		const notice = E('p', {class:'tt-notice',role:'status','aria-live':'polite'});
+		host.appendChild(notice);
+		const tell = message => { notice.textContent = message; };
+		if (!data) {
+			host.appendChild(card('Сервис недоступен', [
+				hint('Проверьте установку TesterTool и права доступа к LuCI.'),
+				row([button('Повторить', () => location.reload())])
+			]));
+			return host;
+		}
 
 		const [status, inventory] = data;
 		const candidates = Array.isArray(inventory.networks) ? inventory.networks : [];
-		const current = status.network || '';
-		const select = E('select', {
-			id: 'tester-network', class: 'cbi-input-select'
-		}, [E('option', { value: '' }, 'Выберите сеть'), ...candidates.map(item => {
-			const ssids = Array.isArray(item.ssids) && item.ssids.length ? ' · ' + item.ssids.join(', ') : '';
-			return E('option', { value: item.name }, item.name + ' · ' + item.ip + ssids);
-		})]);
-		select.value = candidates.some(item => item.name === current) ? current : '';
-		const apply = E('button', { type: 'button', class: 'btn cbi-button cbi-button-apply' }, 'Применить');
-		const updateApply = () => { apply.disabled = !select.value || select.value === current; };
-		updateApply();
-		select.addEventListener('change', updateApply);
-
-		apply.addEventListener('click', () => {
-			const selected = select.value;
-			if (!selected || !candidates.some(item => item.name === selected)) return;
-			apply.disabled = select.disabled = true;
-			apply.textContent = 'Применяется…';
-			bind(selected).then(requireSuccess).then(() => location.reload()).catch(() => {
-				select.disabled = false;
-				apply.textContent = 'Применить';
-				updateApply();
-				failure('Привязку не удалось применить. Выберите запущенную локальную сеть со статическим IPv4.');
-			});
-		});
-
-		const isHttps = location.protocol === 'https:';
-		const token = textbox('', {
-			'aria-label': 'Ключ API', placeholder: status.token_set ? 'Ключ скрыт' : 'Ключ не создан'
-		});
-		let expires = null;
-		const show = E('button', { type: 'button', class: 'btn cbi-button' }, 'Показать ключ');
-		const change = E('button', { type: 'button', class: 'btn cbi-button cbi-button-negative' }, 'Заменить ключ');
-		show.disabled = !status.token_set || !isHttps;
-		change.disabled = !isHttps;
-		const clear = () => {
-			if (expires !== null) window.clearTimeout(expires);
-			expires = null;
-			token.value = '';
-			show.textContent = 'Показать ключ';
+		const currentNetwork = status.network || '';
+		const currentProfile = status.ssid_profile || '';
+		const bound = candidates.find(item => item.name === currentNetwork);
+		const selectedWifi = bound && Array.isArray(bound.ssids) &&
+			bound.ssids.find(ssid => ssid.id === currentProfile);
+		const actualSsid = status.ssid || (selectedWifi ? selectedWifi.name : '');
+		const canReveal = location.protocol === 'https:' && status.secrets_web === true;
+		let changing = false;
+		const run = async (label, action) => {
+			if (changing) return;
+			changing = true;
+			tell(label);
+			try { await action().then(ok); location.reload(); }
+			catch (_) { tell('Не удалось применить действие. Проверьте права и состояние сервиса.'); }
+			finally { changing = false; }
 		};
-		window.addEventListener('pagehide', clear, { once: true });
-		show.addEventListener('click', () => {
-			if (token.value) { clear(); return; }
-			show.disabled = true;
-			reveal().then(requireSuccess).then(result => {
-				if (!/^[a-f0-9]{64}$/.test(result.token || '')) throw new Error('invalid_token');
-				token.value = result.token;
-				show.textContent = 'Скрыть ключ';
-				token.focus();
-				token.select();
-				expires = window.setTimeout(clear, 30000);
-			}).catch(() => failure('Ключ недоступен. Проверьте права доступа и установку сервиса.'))
-				.finally(() => { show.disabled = !isHttps; });
-		});
-
-		change.addEventListener('click', () => {
-			const y = E('button', { type: 'button', class: 'btn cbi-button cbi-button-negative' }, 'Заменить');
-			const n = E('button', { type: 'button', class: 'btn cbi-button' }, 'Отмена');
-			n.addEventListener('click', () => ui.hideModal());
-			y.addEventListener('click', () => {
-				y.disabled = n.disabled = change.disabled = show.disabled = true;
-				clear();
-				rotate().then(requireSuccess).then(() => location.reload()).catch(() => {
-					ui.hideModal();
-					change.disabled = !isHttps;
-					show.disabled = !status.token_set || !isHttps;
-					failure('Не удалось заменить ключ. Проверьте состояние сервиса.');
-				});
-			});
-			ui.showModal('Заменить ключ API?', [
-				E('p', {}, 'Старый ключ сразу перестанет работать. Сохраните новый ключ в профиле ESP32.'),
-				E('div', { class: 'right' }, [n, ' ', y])
-			]);
-		});
-
-		const url = status.ip ? 'https://' + status.ip + ':8443/cgi-bin/pult' : '';
-		const cert = E('textarea', {
-			rows: 5, readonly: 'readonly', spellcheck: 'false', 'aria-label': 'Сертификат PEM',
-			style: 'width:100%;font-family:monospace'
-		});
-		cert.value = status.certificate || '';
-
-		return E('div', {}, [
-			title,
-			section('Состояние', [
-				E('p', {}, ['Сервис: ', E('strong', {}, status.running ? 'работает' : 'не запущен')]),
-				E('label', {}, ['Адрес API', textbox(url, { placeholder: 'Не настроен' })])
-			]),
-			section('Сеть пульта', [
-				E('p', {}, ['Текущая сеть: ', E('strong', {}, current || 'не настроена')]),
-				E('label', { for: 'tester-network' }, 'Локальная сеть / адрес / SSID 2,4 ГГц'),
-				E('p', {}, [select, ' ', apply]),
-				E('p', {}, 'Выбор привязывает только API TesterTool. Wi‑Fi, пароли и настройки OpenWrt не меняются. Если несколько SSID используют одну локальную сеть, выбор не разделяет их.'),
-				E('p', {}, 'При смене адреса обновите адрес API и сертификат в профиле ESP32.')
-			]),
-			section('Подключение ESP32', [
-				isHttps ? E('p', {}, 'Ключ показывается на 30 секунд. Не отправляйте его в чат и не публикуйте.') :
-					E('p', { class: 'alert-message warning' }, 'Откройте LuCI по HTTPS, чтобы показать или заменить ключ.'),
-				token,
-				E('p', {}, [show, ' ', change]),
-				E('label', {}, ['Сертификат PEM', cert])
-			])
+		const actions = {start:'Запуск…', stop:'Остановка…', restart:'Перезапуск…',
+			enable:'Включение автозапуска…', disable:'Отключение автозапуска…'};
+		const control = (label, code, cls) =>
+			button(label, () => run(actions[code], () => service(code)), cls);
+		const serviceButtons = status.running ? [
+			control('Перезапустить','restart','cbi-button-apply'),
+			button('Остановить', () => confirm('Остановить TesterTool?',
+				'Пульт потеряет доступ к API. Podkop продолжит работать.', 'Остановить',
+				() => run(actions.stop, () => service('stop'))), 'cbi-button-negative')
+		] : [control('Запустить','start','cbi-button-apply')];
+		const stats = row([
+			E('span', {class:'tt-chip'}, status.running ? '● Сервис работает' : '○ Сервис остановлен'),
+			E('span', {class:'tt-chip'}, status.enabled ? 'Автозапуск включён' : 'Автозапуск выключен')
 		]);
+
+		const iface = select('tt-network');
+		iface.replaceChildren(option('', 'Выберите локальную сеть'), ...candidates.map(item =>
+			option(item.name, item.name + ' · ' + item.ip)));
+		iface.value = bound ? currentNetwork : '';
+		const wifi = select('tt-wifi');
+		const apply = button('Применить', () => {
+			const target = candidates.find(item => item.name === iface.value);
+			if (!target || (wifi.value && !target.ssids.some(item => item.id === wifi.value))) return;
+			run('Применение привязки…', () => configure(iface.value, wifi.value));
+		}, 'cbi-button-apply');
+		const setApply = () => {
+			apply.disabled = !iface.value || (iface.value === currentNetwork && wifi.value === currentProfile);
+		};
+		const updateWifi = preferred => {
+			const target = candidates.find(item => item.name === iface.value);
+			const choices = target && Array.isArray(target.ssids) ? target.ssids : [];
+			wifi.replaceChildren(option('', 'Без выбранного SSID'),
+				...choices.map(item => option(item.id, item.name + (item.open ? ' · открытая' : ''))));
+			wifi.value = choices.some(item => item.id === preferred) ? preferred : '';
+			wifi.disabled = !choices.length;
+			setApply();
+		};
+		iface.addEventListener('change', () => updateWifi(iface.value === currentNetwork ? currentProfile : ''));
+		wifi.addEventListener('change', setApply);
+		updateWifi(currentProfile);
+
+		const copyNamed = (id, label, value, multiline) => {
+			const input = multiline ? E('textarea', {id,rows:5,readonly:'readonly',spellcheck:'false'}) : textInput(id);
+			input.value = value || '';
+			input.placeholder = 'Не настроено';
+			const copy = button('Копировать', async () => {
+				tell(await copyField(input) ? label + ': скопировано.' : 'Текст выделен. Скопируйте его вручную.');
+			});
+			copy.disabled = !input.value;
+			return field(id, label, row([input, copy]));
+		};
+
+		const secret = (id, label, name, available) => {
+			const input = textInput(id, 'password');
+			input.placeholder = available ? 'Скрыто' : 'Не задано';
+			let timer, serial = 0;
+			const flip = button('Показать', async () => {
+				if (input.value) { clear(); return; }
+				const mine = ++serial;
+				flip.disabled = true;
+				try {
+					const value = await secretRequest(name);
+					if (mine !== serial) return;
+					if (!value) { tell(label + ': не задан.'); return; }
+					input.value = value;
+					input.type = 'text';
+					flip.textContent = 'Скрыть';
+					copy.disabled = false;
+					timer = window.setTimeout(clear, 30000);
+				} catch (_) { if (mine === serial) tell('Ключ или пароль недоступен. Проверьте права и HTTPS.'); }
+				finally { if (mine === serial) flip.disabled = false; }
+			});
+			const copy = button('Копировать', async () => {
+				if (input.value) tell(await copyField(input) ? label + ': скопировано.' : 'Текст выделен. Скопируйте его вручную.');
+			});
+			function clear() {
+				++serial;
+				window.clearTimeout(timer);
+				input.value = '';
+				input.type = 'password';
+				flip.textContent = 'Показать';
+				flip.disabled = !canReveal || !available;
+				copy.disabled = true;
+			}
+			clear();
+			window.addEventListener('pagehide', clear, {once:true});
+			return field(id, label, row(canReveal ? [input, flip, copy] : [input]));
+		};
+
+		const rotateButton = button('Заменить ключ API', () => confirm('Заменить ключ API?',
+			'Текущий ключ сразу перестанет работать. Обновите ключ в профиле ESP32.',
+			'Заменить', () => run('Замена ключа…', rotate)), 'cbi-button-negative');
+		const setup = [
+			copyNamed('tt-ssid','Имя сети (SSID)', actualSsid),
+			secret('tt-wifi-key','Пароль Wi-Fi','wifi_password', !!(selectedWifi && !selectedWifi.open)),
+			copyNamed('tt-url','Адрес API', status.ip ? 'https://' + status.ip + ':8443/cgi-bin/pult' : ''),
+			secret('tt-api-key','Ключ API','api_key', status.token_set === true),
+			copyNamed('tt-cert','Сертификат PEM', status.certificate, true),
+			row([rotateButton])
+		];
+		if (!canReveal) setup.push(E('p', {class:'tt-hint'}, [
+			'Ключ и пароль доступны только через защищённую страницу или по SSH: ',
+			E('code', {}, 'openwrt-pultctl show')
+		]));
+		else setup.push(hint('Показанные ключ и пароль скрываются через 30 секунд.'));
+
+		host.appendChild(E('div', {class:'tt-grid'}, [
+			card('Сервис', [stats,row(serviceButtons),row([
+				status.enabled ? control('Выключить автозапуск','disable') : control('Включить автозапуск','enable')
+			])]),
+			card('Сеть пульта', [
+				field('tt-network','Интерфейс OpenWrt',iface),field('tt-wifi','Сеть Wi-Fi 2,4 ГГц (SSID)',wifi),row([apply]),
+				hint('Выбор не меняет Wi-Fi и не изолирует SSID, если они используют один интерфейс.'),
+				hint('Если сменится IP, обновите адрес и сертификат в ESP32.')
+			]),
+			card('Настройка ESP32',setup,true)
+		]));
+		return host;
 	},
-	handleSaveApply: null,
-	handleSave: null,
-	handleReset: null
+	handleSaveApply:null,
+	handleSave:null,
+	handleReset:null
 });

@@ -10,16 +10,30 @@ cd "$(dirname "$0")"
 ip=${1:?Usage: sh install.sh ROUTER_IPV4 [wan-network] [lan-network]}
 wan=${2:-wan}; net=${3:-lan}
 pult_private_ip "$ip" && pult_name "$wan" && pult_name "$net" || pult_fail 'Invalid LAN IPv4 or logical network.'
-for tool in openssl uhttpd ubus uci jq curl nft timeout ping ip; do
-  command -v "$tool" >/dev/null || pult_fail "Missing command: $tool."
-done
-[ -x /etc/init.d/podkop ] || pult_fail 'Podkop service not found.'
+[ -x /etc/init.d/podkop ] || pult_fail 'Podkop service not found. Install/configure Podkop first.'
 [ -d /usr/share/luci/menu.d ] && [ -x /etc/init.d/rpcd ] || pult_fail 'LuCI and rpcd are required.'
+for tool in uhttpd ubus uci nft ping ip; do
+  command -v "$tool" >/dev/null || pult_fail "OpenWrt prerequisite missing: $tool."
+done
+need=
+command -v openssl >/dev/null || need="$need openssl-util"
+command -v timeout >/dev/null || need="$need coreutils-timeout"
+command -v jq >/dev/null || need="$need jq"
+command -v curl >/dev/null || need="$need curl"
+if [ -n "$need" ]; then
+  command -v apk >/dev/null || pult_fail "apk is required to install missing packages:$need."
+  printf 'Installing missing packages:%s\n' "$need"
+  apk update && apk add $need || pult_fail 'Dependency installation failed.'
+fi
+for tool in openssl timeout jq curl; do
+  command -v "$tool" >/dev/null || pult_fail "Dependency not installed: $tool."
+done
 pair=$(pult_network "$net" "$ip" "$wan") || pult_fail 'The requested IP must belong to the selected active, static private LAN interface.'
 set -- $pair; prefix="$2"
 files='/usr/libexec/rpcd/openwrt-pult
 /usr/share/luci/menu.d/luci-app-openwrt-pult.json
 /usr/share/rpcd/acl.d/luci-app-openwrt-pult.json
+/usr/share/ucode/luci/testertool_secrets.uc
 /www/luci-static/resources/view/openwrt-pult/settings.js'
 for f in cudy-api.cgi cudy-remote.init pult-common.sh openwrt-pultctl; do
   [ -f "$f" ] || pult_fail "Incomplete archive: $f."
@@ -63,7 +77,7 @@ cp cudy-api.cgi "$tmp/config/www/cgi-bin/pult"
 chmod 0755 "$tmp/config/www/cgi-bin/pult"
 writing=1
 mv "$tmp/config" "$pult_cfg"
-mkdir -p /usr/libexec/rpcd /usr/share/rpcd/acl.d /www/luci-static/resources/view/openwrt-pult
+mkdir -p /usr/libexec/rpcd /usr/share/rpcd/acl.d /usr/share/ucode/luci /www/luci-static/resources/view/openwrt-pult
 cp cudy-remote.init "$pult_service"
 cp pult-common.sh /usr/libexec/openwrt-pult-common.sh
 cp openwrt-pultctl /usr/sbin/openwrt-pultctl

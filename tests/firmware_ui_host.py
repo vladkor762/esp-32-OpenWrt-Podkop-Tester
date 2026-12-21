@@ -34,7 +34,7 @@ bool ready=true,busy=false,repaint=false,podkop=true,box=true,autostart=true,ap=
 unsigned nlines=0,nnotes=0,nnodes=0,lastStatus=0,lastNodes=0;
 int rssi=-50;
 constexpr int GRAY=0,BORDER=1,ST77XX_CYAN=2,ST77XX_WHITE=3,ST77XX_GREEN=4,ST77XX_YELLOW=5,ST77XX_RED=6;
-constexpr int MUTED_TEXT=7,SELECTED_BG=8,PANEL_BG=9;
+constexpr int MUTED_TEXT=7,SELECTED_BG=8,PANEL_BG=9,UI_FONT_ADVANCE=7;
 struct Node{String name;int ms=-2;unsigned measuredAt=0;};Node nodes[32];
 struct Wifi{String SSID(){return "TEST";} String BSSIDstr(){return "00:00:00:00:00:00";}} WiFi;
 struct Display{

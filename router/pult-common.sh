@@ -49,3 +49,73 @@ pult_restart_rpc(){
   if [ -x /etc/init.d/rpcd ]; then /etc/init.d/rpcd restart || return 1; fi
   rm -f /tmp/luci-indexcache /tmp/luci-indexcache.* 2>/dev/null || :
 }
+pult_wifi_id(){
+  printf '%s\n' "$1" | grep -Eq '^([A-Za-z0-9_-]{1,32}|@wifi-iface\[[0-9]{1,4}\])$'
+}
+pult_wifi_segment(){
+  local id="$1" net="$2" radio band networks
+  pult_wifi_id "$id" && pult_name "$net" || return 1
+  [ "$(uci -q get "wireless.$id")" = wifi-iface ] || return 1
+  [ "$(uci -q get "wireless.$id.mode")" = ap ] || return 1
+  [ "$(uci -q get "wireless.$id.disabled")" != 1 ] || return 1
+  radio=$(uci -q get "wireless.$id.device") || return 1
+  pult_name "$radio" || return 1
+  [ "$(uci -q get "wireless.$radio.disabled")" != 1 ] || return 1
+  band=$(uci -q get "wireless.$radio.band")
+  [ -n "$band" ] || band=$(uci -q get "wireless.$radio.hwmode")
+  case "$band" in 2g|11g) :;; *) return 1;; esac
+  networks=$(uci -q get "wireless.$id.network") || return 1
+  case " $networks " in *" $net "*) :;; *) return 1;; esac
+}
+pult_wifi_ssid(){
+  local ssid
+  ssid=$(uci -q get "wireless.$1.ssid") || return 1
+  [ -n "$ssid" ] && [ "${#ssid}" -le 32 ] || return 1
+  printf '%s' "$ssid" | jq -eRs 'explode | all(.>=32 and .!=127)' >/dev/null || return 1
+  printf '%s\n' "$ssid"
+}
+pult_wifi_ids(){
+  local id
+  uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p' |
+    while IFS= read -r id; do
+      if pult_wifi_segment "$id" "$1" && pult_wifi_ssid "$id" >/dev/null; then
+        printf '%s\n' "$id"
+      fi
+    done
+}
+pult_current_wifi() (
+  set -f
+  local id= expected= actual net="$1"
+  if [ -f "$pult_cfg/wifi_profile" ]; then
+    { IFS= read -r id; IFS= read -r expected; } < "$pult_cfg/wifi_profile" || return 1
+    [ -n "$id" ] || return 1
+    pult_wifi_segment "$id" "$net" || return 1
+    actual=$(pult_wifi_ssid "$id") && [ "$actual" = "$expected" ] || return 1
+  else
+    set -- $(pult_wifi_ids "$net")
+    [ "$#" = 1 ] || return 1
+    id="$1"
+  fi
+  printf '%s\n' "$id"
+)
+pult_wifi_password(){
+  local net id encryption key
+  IFS= read -r net < "$pult_cfg/network" || return 1
+  id=$(pult_current_wifi "$net") || return 1
+  encryption=$(uci -q get "wireless.$id.encryption") || return 1
+  case "$encryption" in
+    none) return 0;;
+    psk*|sae*) :;;
+    *) return 1;;
+  esac
+  key=$(uci -q get "wireless.$id.key") || return 1
+  [ "${#key}" -ge 8 ] && [ "${#key}" -le 63 ] || return 1
+  printf '%s' "$key" | jq -eRs 'explode | all(.>=32 and .!=127)' >/dev/null || return 1
+  printf '%s' "$key"
+}
+pult_api_key(){
+  local key
+  IFS= read -r key < "$pult_cfg/token" || return 1
+  [ "${#key}" = 64 ] && printf '%s\n' "$key" | grep -qEx '[a-f0-9]{64}' || return 1
+  printf '%s' "$key"
+}

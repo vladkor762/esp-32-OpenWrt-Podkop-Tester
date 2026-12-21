@@ -36,6 +36,25 @@ class DisplayBand final : public Adafruit_GFX {
       for(int col=left;col<right;col++)*dst++=color;
     }
   }
+  bool intersectsBand(int y,int h) const {return y<top+ROWS&&y+h>top;}
+  void blendRect(int x,int y,int size,uint16_t foreground,unsigned coverage){
+    if(coverage==3){fillRect(x,y,size,size,foreground);return;}
+    const int left=max(0,x), right=min(int(W),x+size);
+    const int first=max(top,y), last=min(top+ROWS,y+size);
+    if(right<=left||last<=first)return;
+    const unsigned inverse=3-coverage;
+    const unsigned fr=(foreground>>11)*coverage, fg=((foreground>>5)&63)*coverage, fb=(foreground&31)*coverage;
+    for(int row=first;row<last;row++){
+      uint16_t* dst=pixels+(row-top)*W+left;
+      for(int col=left;col<right;col++,dst++){
+        const unsigned bg=*dst;
+        const unsigned r=(fr+(bg>>11)*inverse+1)/3;
+        const unsigned g=(fg+((bg>>5)&63)*inverse+1)/3;
+        const unsigned b=(fb+(bg&31)*inverse+1)/3;
+        *dst=uint16_t((r<<11)|(g<<5)|b);
+      }
+    }
+  }
   void drawFastHLine(int16_t x,int16_t y,int16_t w,uint16_t c) override {fillRect(x,y,w,1,c);}
   void drawFastVLine(int16_t x,int16_t y,int16_t h,uint16_t c) override {fillRect(x,y,1,h,c);}
   void fillScreen(uint16_t c) override {
@@ -509,7 +528,6 @@ uint8_t glyphIndex(const unsigned char*& p){
   else if(u>=0x80){while((*p&0xC0)==0x80)++p;u='?';}
   return u>=32&&u<=126?u-32:u>=0x410&&u<=0x44F?95+u-0x410:u==0x401?159:u==0x451?160:'?'-32;
 }
-int advanceOf(uint8_t idx){return pgm_read_byte(&cudyFont[idx][0]);}
 int glyphCount(const String& s){
   const auto* cur=reinterpret_cast<const unsigned char*>(s.c_str());
   int count=0;
@@ -526,26 +544,30 @@ String fitName(const String& s,int cols){
 }
 void drawGlyph(int x,int y,uint8_t idx,uint16_t color,int scale){
   for(int row=0;row<UI_FONT_HEIGHT;row++){
-    uint8_t bits=pgm_read_byte(&cudyFont[idx][row+1]);
-    for(int col=0;bits;col++,bits>>=1)
-      if(bits&1)screen.fillRect(x+col*scale,y+row*scale,scale,scale,color);
+    const int y0=y+row*scale;
+    if(!screen.intersectsBand(y0,scale))continue;
+    uint16_t levels=pgm_read_word(&cudyFont[idx][row]);
+    for(int col=0;levels;col++,levels>>=2){
+      const unsigned alpha=levels&3;
+      if(alpha)screen.blendRect(x+col*scale,y0,scale,color,alpha);
+    }
   }
 }
 void txt(int x,int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1,int maxw=150){
   const auto* p=reinterpret_cast<const unsigned char*>(s.c_str());
   int room=min(maxw,int(screen.width())-x);
   int total=0;
-  for(auto q=p;*q&&total<=room;)total+=advanceOf(glyphIndex(q))*scale;
-  const int dots=3*advanceOf('.'-32)*scale;
+  for(auto q=p;*q&&total<=room;){glyphIndex(q);total+=UI_FONT_ADVANCE*scale;}
+  const int dots=3*UI_FONT_ADVANCE*scale;
   const bool clipped=total>room;
   if(clipped)room-=dots;
   while(*p){
-    const auto idx=glyphIndex(p); const int w=advanceOf(idx)*scale;
+    const auto idx=glyphIndex(p); const int w=UI_FONT_ADVANCE*scale;
     if(w>room)break;
     drawGlyph(x,y,idx,color,scale);x+=w;room-=w;
   }
   if(clipped&&room>=0)
-    for(int j=0;j<3;j++){drawGlyph(x,y,'.'-32,color,scale);x+=advanceOf('.'-32)*scale;}
+    for(int j=0;j<3;j++){drawGlyph(x,y,'.'-32,color,scale);x+=UI_FONT_ADVANCE*scale;}
 }
 void drawSetup(){
   txt(8,4,"Настройка Wi-Fi",ST77XX_CYAN);
@@ -593,7 +615,7 @@ void renderFrame(uint32_t frameTime){
       txt(31,9,"OpenWrt",ST77XX_CYAN,2);
       txt(59,38,"tester",ST77XX_WHITE);
       const String ssid=WiFi.SSID();
-      txt(max(8,(int(screen.width())-7*glyphCount(ssid))/2),60,ssid,MUTED_TEXT,1,144);
+      txt(max(8,(int(screen.width())-UI_FONT_ADVANCE*glyphCount(ssid))/2),60,ssid,MUTED_TEXT,1,144);
     }
     return;
   }
@@ -758,5 +780,6 @@ void loop(){
   if(repaint&&now-lastPaint>=70){lastPaint=now;draw();}
   delay(2);
 }
+
 
 

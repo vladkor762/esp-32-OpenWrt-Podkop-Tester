@@ -22,7 +22,7 @@ MOCK = {
       *dont-leak-test-secret*) exit 22;;
       */proxies/main-1-out/delay*) [ "${MOCK_DELAY:-1}" = 1 ] || exit 22; echo '{"delay":84}';;
       */proxies) [ -z "$MOCK_DOWN" ] || exit 22
-        if [ -n "$MOCK_PROXIES" ]; then echo "$MOCK_PROXIES"; exit; fi; echo '{"proxies":{"main-urltest-out":{"now":"main-1-out","all":["main-1-out","main-2-out"]}}}';;
+        if [ -n "$MOCK_PROXIES" ]; then printf '%s\\n' "$MOCK_PROXIES"; exit; fi; echo '{"proxies":{"main-urltest-out":{"now":"main-1-out","all":["main-1-out","main-2-out"]}}}';;
       *) exit 22;;
     esac""",
     "logread": """[ -z "$MOCK_EMPTY" ] || exit 0; printf '%s\n' 'Mon Dec 21 15:00:00 2026 daemon.err sing-box: vless://dont-leak'""",
@@ -120,6 +120,17 @@ class APIProbe(unittest.TestCase):
         (self.root / "urltest_group").unlink()
         del data["alt"], data["second"]
         self.assertEqual(self.ask("op=nodes", **args())[1].get("error"), "clash_group_unavailable")
+
+    def test_node_tags_without_regex(self):
+        data = {"proxies": {"fallback": {"type": "URL_Test", "now": "main-1-out",
+                "all": ["main-1-out", "ok_node.2", "", "a" * 64, "кириллица",
+                        "newline\n", "bad/slash", "with space", 8, None]}}}
+        opts = {"MOCK_PROXIES": json.dumps(data)}
+        self.assertEqual(self.ask("op=nodes", **opts)[1], {"ok": True, "active": "main-1-out",
+                         "nodes": [{"name": "main-1-out", "ms": None}, {"name": "ok_node.2", "ms": None}]})
+        self.assertEqual(self.ask("op=active", **opts)[1]["ms"], 84)
+        data["proxies"]["fallback"]["now"] = "bad/slash"
+        self.assertEqual(self.ask("op=active", MOCK_PROXIES=json.dumps(data))[1]["error"], "no_active_node")
 
     def test_transport_and_invalid_json(self):
         self.assertEqual(self.ask("op=nodes", MOCK_DOWN="1")[1].get("error"), "clash_unavailable")

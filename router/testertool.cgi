@@ -88,12 +88,17 @@ inventory() {
   raw=$(remote proxies) || fail '503 Service Unavailable' clash_unavailable
   data=$(printf '%s' "$raw" | jq -ce --arg wanted "$wanted" '
     def group: type=="object" and (.all|type)=="array";
-    def safe: type=="string" and test("^[A-Za-z0-9_.-]{1,63}$");
+    # OpenWrt jq can be built without the regular expression engine.
+    def safe: if type=="string" then
+      length>=1 and length<=63 and
+      (explode | all(.==45 or .==46 or .==95 or (.>=48 and .<=57) or
+                     (.>=65 and .<=90) or (.>=97 and .<=122)))
+      else false end;
     .proxies | select(type=="object") as $p |
     if $wanted!="" then $p[$wanted] | if group then . else {error:"clash_group_unavailable"} end
     elif ($p["main-urltest-out"] | group) then $p["main-urltest-out"]
     else [$p | to_entries[] | select(.key!="GLOBAL" and (.value|group)) |
-      .value | select((.type // "" | ascii_downcase | gsub("[-_]";""))=="urltest")] |
+      .value | select((.type // "" | ascii_downcase | split("-") | join("") | split("_") | join(""))=="urltest")] |
       if length==1 then .[0] elif length>1 then {error:"clash_group_ambiguous"}
       else {error:"clash_group_unavailable"} end
     end |
@@ -132,8 +137,10 @@ case "${REQUEST_METHOD:-}:${QUERY_STRING:-}" in
     ok "$data";;
   GET:op=active)
     inventory
-    name=$(printf '%s' "$data" | jq -er '.active|select(test("^[A-Za-z0-9_.-]{1,63}$"))') ||
+    name=$(printf '%s' "$data" | jq -er '.active') ||
       fail '503 Service Unavailable' no_active_node
+    case "$name" in ''|*[!a-zA-Z0-9_.-]*) fail '503 Service Unavailable' no_active_node;; esac
+    [ "${#name}" -le 63 ] || fail '503 Service Unavailable' no_active_node
     d=$(delay "$name") || d=null
     # Never label a latency as active if URLTest switched while it ran.
     inventory

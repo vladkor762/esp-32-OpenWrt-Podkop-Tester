@@ -804,7 +804,11 @@ void setup(){
   enter.begin();back.begin();prevAB=(digitalRead(A)<<1)|digitalRead(B);
   attachInterrupt(digitalPinToInterrupt(A),rotateInput,CHANGE);
   attachInterrupt(digitalPinToInterrupt(B),rotateInput,CHANGE);
-  SPI.begin(CLK,-1,MOSI_PIN,CS);tft.initR(INITR_BLACKTAB);tft.setRotation(1);
+  SPI.begin(CLK,-1,MOSI_PIN,CS);
+  tft.initR(INITR_BLACKTAB);
+  // Keep the larger RGB565 burst writes within a conservative TFT clock rate.
+  tft.setSPISpeed(8000000);
+  tft.setRotation(1);
   prefs.begin("testertool",false);
   setClock(prefs.getULong("epoch",0));
   loadProfiles();webSetup();

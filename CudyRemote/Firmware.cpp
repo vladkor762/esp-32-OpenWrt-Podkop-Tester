@@ -372,19 +372,51 @@ void background(uint32_t now){
   if(page==HOME&&ready&&box&&now-lastNodes>40000){lastNodes=now;request("op=nodes");}
 }
 
-void txt(int x,int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1,int maxw=150){
-  const unsigned char* p=(const unsigned char*)s.c_str();int x0=x;
-  while(*p&&x-x0+6*scale<=maxw){
-    uint16_t u=*p++;
-    if(u>=0xC0&&u<0xE0&&*p){uint16_t tail=*p++;u=((u&31)<<6)|(tail&63);}
-    else if(u>=0x80){while((*p&0xC0)==0x80)++p;u='?';}
-    int idx=u>=32&&u<=126?u-32:u>=0x410&&u<=0x44F?95+u-0x410:u==0x401?159:u==0x451?160:'?'-32;
-    for(int row=0;row<11;row++){
-      uint8_t bits=pgm_read_byte(&cudyFont[idx][row]);
-      for(int col=0;col<6;col++)if(bits&(1<<col))screen.fillRect(x+col*scale,y+row*scale,scale,scale,color);
-    }
-    x+=6*scale;
+constexpr uint16_t MUTED_TEXT=0xBDF7; // Distinct from the gray status outline.
+uint8_t glyphIndex(const unsigned char*& p){
+  uint16_t u=*p++;
+  if(u>=0xC0&&u<0xE0&&(*p&0xC0)==0x80){uint16_t tail=*p++;u=((u&31)<<6)|(tail&63);}
+  else if(u>=0x80){while((*p&0xC0)==0x80)++p;u='?';}
+  return u>=32&&u<=126?u-32:u>=0x410&&u<=0x44F?95+u-0x410:u==0x401?159:u==0x451?160:'?'-32;
+}
+int advanceOf(uint8_t idx){return pgm_read_byte(&cudyFont[idx][0]);}
+void drawGlyph(int x,int y,uint8_t idx,uint16_t color,int scale){
+  for(int row=0;row<UI_FONT_HEIGHT;row++){
+    uint8_t bits=pgm_read_byte(&cudyFont[idx][row+1]);
+    for(int col=0;bits;col++,bits>>=1)
+      if(bits&1)screen.fillRect(x+col*scale,y+row*scale,scale,scale,color);
   }
+}
+void txt(int x,int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1,int maxw=150){
+  const auto* p=reinterpret_cast<const unsigned char*>(s.c_str());
+  int room=min(maxw,int(screen.width())-x);
+  int total=0;
+  for(auto q=p;*q&&total<=room;)total+=advanceOf(glyphIndex(q))*scale;
+  const int dots=3*advanceOf('.'-32)*scale;
+  const bool clipped=total>room;
+  if(clipped)room-=dots;
+  while(*p){
+    const auto idx=glyphIndex(p); const int w=advanceOf(idx)*scale;
+    if(w>room)break;
+    drawGlyph(x,y,idx,color,scale);x+=w;room-=w;
+  }
+  if(clipped&&room>=0)
+    for(int j=0;j<3;j++){drawGlyph(x,y,'.'-32,color,scale);x+=advanceOf('.'-32)*scale;}
+}
+void drawSetup(){
+  txt(8,4,"Настройка Wi-Fi",ST77XX_CYAN);
+  txt(8,22,"Сеть: Cudy-Setup");
+  txt(8,39,"Пароль:",MUTED_TEXT);
+  screen.drawRoundRect(7,54,146,34,4,ST77XX_CYAN);
+  // Built-in ASCII font, nine fixed-width characters (108 px at 2x).
+  screen.setFont(nullptr);
+  screen.setTextWrap(false);
+  screen.setTextSize(2,3);
+  screen.setTextColor(ST77XX_WHITE);
+  screen.setCursor((screen.width()-12*int(apPass.length()))/2,59);
+  screen.print(apPass);
+  txt(8,93,"Браузер: "+WiFi.softAPIP().toString());
+  txt(8,111,"Назад: закрыть",MUTED_TEXT);
 }
 const char* title(){
   switch(page){
@@ -394,9 +426,9 @@ const char* title(){
   }
 }
 void row(int y,bool selected,String text,uint16_t color=GRAY){
-  screen.drawRoundRect(3,y,154,16,3,selected?ST77XX_CYAN:color);
-  if(selected&&color!=GRAY)screen.fillRect(7,y+4,3,8,color);
-  txt(13,y+2,text,ST77XX_WHITE,1,141);
+  screen.drawRoundRect(3,y,154,17,3,selected?ST77XX_CYAN:color);
+  if(selected&&color!=GRAY)screen.fillRect(6,y+4,2,8,color);
+  txt(10,y+1,text,ST77XX_WHITE,1,144);
 }
 unsigned countItems(){
   switch(page){
@@ -411,16 +443,14 @@ void draw(){
   if(page==HOME){
     screen.fillScreen(BG);
     if(ap){
-      txt(9,8,"Настройка Wi-Fi",ST77XX_CYAN,1);
-      txt(9,33,"Cudy-Setup");txt(9,53,"Пароль: "+apPass);txt(9,73,WiFi.softAPIP().toString());
-      txt(9,105,"Назад: закрыть",GRAY);
+      drawSetup();
     }else if(!wasWifi){
-      txt(9,28,"Подключение к сети...");txt(9,70,"Назад 3 сек:",GRAY);txt(9,86,"настройка Wi-Fi",GRAY);
+      txt(9,28,"Подключение к сети...");txt(9,70,"Назад 3 сек:",MUTED_TEXT);txt(9,86,"настройка Wi-Fi",MUTED_TEXT);
     }else{
       // OpenWrt wordmark treatment, no third-party font or bitmap assets.
       screen.drawRoundRect(11,28,138,39,7,ST77XX_CYAN);
-      txt(25,36,"OpenWrt",ST77XX_CYAN,2);txt(13,79,WiFi.SSID(),ST77XX_WHITE,1);
-      txt(13,109,"Вниз: меню",GRAY);
+      txt(28,33,"OpenWrt",ST77XX_CYAN,2);txt(13,79,WiFi.SSID(),ST77XX_WHITE,1);
+      txt(13,109,"Вниз: меню",MUTED_TEXT);
     }
     return;
   }
@@ -428,12 +458,12 @@ void draw(){
   if(page==SIGNAL){
     uint16_t c=rssi>=-60?ST77XX_GREEN:rssi>=-74?ST77XX_YELLOW:ST77XX_RED;
     screen.drawRoundRect(18,30,124,39,7,c);
-    txt(34,39,String(rssi)+" dBm",c,2);txt(5,83,WiFi.SSID());txt(5,103,WiFi.BSSIDstr(),GRAY);
+    txt(29,35,String(rssi)+" dBm",c,2);txt(5,83,WiFi.SSID());txt(5,103,WiFi.BSSIDstr(),MUTED_TEXT);
     return;
   }
   int top=18, visible=5;
   if(page==SERVERS){txt(5,18,"MAIN: "+(active.isEmpty()?String("--"):active),ST77XX_YELLOW);top=33;visible=4;}
-  if(page==CONTROL){visible=3;txt(6,79,ready?(box?"sing-box запущен":"sing-box остановлен"):"Статус неизвестен",GRAY);}
+  if(page==CONTROL){visible=3;txt(6,79,ready?(box?"sing-box запущен":"sing-box остановлен"):"Статус неизвестен",MUTED_TEXT);}
   if(page==TEST)visible=4;
   if(page==LOCAL_LOG||page==REMOTE_LOG)visible=5;
   int start=max(0,cursor-visible+1);
@@ -465,9 +495,9 @@ void draw(){
     }
     row(y,int(i)==cursor,label,c);
   }
-  if(page==TEST)txt(5,99,reasons[cursor].isEmpty()?(diagIndex>=0?"Проверка...":"Не проверено"):reasons[cursor],GRAY);
+  if(page==TEST)txt(5,99,reasons[cursor].isEmpty()?(diagIndex>=0?"Проверка...":"Не проверено"):reasons[cursor],MUTED_TEXT);
   if(!banner.isEmpty()&&page!=TEST)txt(5,110,banner,ST77XX_YELLOW);
-  else if(busy&&page!=TEST&&page!=SERVERS)txt(5,110,"Запрос...",GRAY);
+  else if(busy&&page!=TEST&&page!=SERVERS)txt(5,110,"Запрос...",MUTED_TEXT);
 }
 void selectItem(){
   switch(page){
@@ -546,3 +576,4 @@ void loop(){
   if(repaint&&now-lastPaint>=70){lastPaint=now;draw();}
   delay(2);
 }
+

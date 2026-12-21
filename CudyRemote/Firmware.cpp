@@ -58,8 +58,8 @@ Button enter{ENTER}, back{BACK};
 
 enum Panel {HOME,MENU,DIAG,TEST,CONTROL,SERVERS,SIGNAL,LOG_MENU,LOCAL_LOG,REMOTE_LOG,CONFIRM};
 Panel page=HOME; int cursor=0, diagIndex=-1, batch=-1, encoderRemainder=0;
-enum Result {WAITING,PASS,FAIL};
-Result checks[5];
+enum class CheckResult { Pending, Passed, Failed };
+CheckResult checks[5];
 const char* labels[]={"Роутер","Интернет WAN","Подкоп","sing-box","Активный сервер"};
 String reasons[5], active, banner, pendingCommand;
 struct Node {String name;int ms=-2;uint32_t measuredAt=0;};
@@ -286,14 +286,14 @@ void setState(JsonDocument& d){
 }
 void stepDone(bool success,const String& why){
   if(diagIndex<0||diagIndex>4)return;
-  checks[diagIndex]=success?PASS:FAIL;
+  checks[diagIndex]=success?CheckResult::Passed:CheckResult::Failed;
   reasons[diagIndex]=why;repaint=true;
   if(!success){note(String("Диагностика: ")+labels[diagIndex]);diagIndex=-1;return;}
   if(++diagIndex==5){diagIndex=-1;note("Диагностика: OK");}
 }
 void startDiag(){
   if(!busy && batch<0){
-    for(int i=0;i<5;i++){checks[i]=WAITING;reasons[i]="";}
+    for(int i=0;i<5;i++){checks[i]=CheckResult::Pending;reasons[i]="";}
     freshPage(TEST);diagIndex=0;
     if(!request("op=status"))stepDone(false,"Нет профиля API");
   }
@@ -442,7 +442,7 @@ void draw(){
     switch(page){
       case MENU: {const char* a[]={"Диагностика сети","Управление Подкопом","Серверы","Уровень сигнала","Журнал"};label=a[i];break;}
       case DIAG:label="Запустить диагностику";break;
-      case TEST:label=labels[i];c=checks[i]==PASS?ST77XX_GREEN:checks[i]==FAIL?ST77XX_RED:GRAY;break;
+      case TEST:label=labels[i];c=checks[i]==CheckResult::Passed?ST77XX_GREEN:checks[i]==CheckResult::Failed?ST77XX_RED:GRAY;break;
       case CONTROL:
         if(i==0)label="Перезапустить";
         if(i==1){label=ready?(podkop?"Остановить":"Запустить"):"Статус неизвестен";c=!ready?GRAY:podkop?ST77XX_RED:ST77XX_GREEN;}

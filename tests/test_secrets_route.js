@@ -12,17 +12,20 @@ const route = menu['admin/services/TesterTool/secrets'];
 assert.deepEqual(route.auth.methods, ['cookie:sysauth_https']);
 assert.equal(route.action.post, true);
 assert.equal(route.action.type, 'function');
+assert.equal(route.action.module, 'luci.testertool_secrets');
+assert.equal(route.action.function, 'reveal');
+assert(!/^export\b/m.test(source), 'LuCI require() loads a script, not a static import module');
 assert(!acl['luci-app-testertool'].write.ubus['testertool'].includes('reveal'));
 
 // Ucode's `in` checks array membership; JavaScript's checks array property names.
-const executable = source.replace(/^import .*\n/m, '').replace(/^export function /m, 'function ')
+const executable = source.replace(/^import .*\n/m, '')
   .replace("'write' in grant", "grant.includes('write')");
 const fixtureKey = 'a'.repeat(64);
 const fixtureWifi = 'fake-wifi-secret';
 let reads = 0;
 const evaluate = new Function('readfile','popen','trim','type','match','length','sprintf',
-  executable + '\nreturn reveal;');
-const reveal = evaluate(
+  executable);
+const { reveal } = evaluate(
   file => { reads++; assert.equal(file, '/etc/testertool/token'); return fixtureKey + '\n'; },
   cmd => { reads++; assert.equal(cmd, '/usr/sbin/testertoolctl secret-wifi'); return {read:() => fixtureWifi, close:() => 0}; },
   x => x.trim(), x => typeof x, (x, p) => x.match(p), x => x.length, (_, x) => JSON.stringify(x)

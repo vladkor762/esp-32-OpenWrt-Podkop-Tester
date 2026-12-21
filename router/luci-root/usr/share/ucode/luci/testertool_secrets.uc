@@ -8,7 +8,7 @@ function respond(http, code, reason, data) {
 	http.write(sprintf('%J', data));
 }
 
-export function reveal(env) {
+function reveal(env) {
 	const h = env.http, c = env.ctx;
 	const grant = c.authacl?.['access-group']?.['luci-app-testertool'];
 	// Use uhttpd's real transport state, not headers sent by the client.
@@ -56,3 +56,6 @@ export function reveal(env) {
 	}
 	respond(h, 200, 'OK', { ok: true, value });
 }
+
+// LuCI loads function actions with require(), which expects a returned object.
+return { reveal };

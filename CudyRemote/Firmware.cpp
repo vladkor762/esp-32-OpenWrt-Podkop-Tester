@@ -520,10 +520,10 @@ void renderFrame(uint32_t frameTime){
       txt(9,28,"Подключение к сети...");txt(9,70,"Назад 3 сек:",MUTED_TEXT);txt(9,86,"настройка Wi-Fi",MUTED_TEXT);
     }else{
       // OpenWrt wordmark treatment, no third-party font or bitmap assets.
-      screen.drawRoundRect(11,28,138,39,7,ST77XX_CYAN);
-      txt(31,33,"OpenWrt",ST77XX_CYAN,2);
+      txt(31,9,"OpenWrt",ST77XX_CYAN,2);
+      txt(59,38,"tester",ST77XX_WHITE);
       const String ssid=WiFi.SSID();
-      txt(max(8,(int(screen.width())-7*glyphCount(ssid))/2),79,ssid,MUTED_TEXT,1,144);
+      txt(max(8,(int(screen.width())-7*glyphCount(ssid))/2),60,ssid,MUTED_TEXT,1,144);
     }
     return;
   }

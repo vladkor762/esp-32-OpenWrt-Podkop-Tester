@@ -1,0 +1,98 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+. /usr/libexec/testertool-common.sh
+[ "$(id -u)" = 0 ] || tt_fail 'Root required.'
+case "${1:-}" in
+  show)
+    [ "$#" = 1 ] || tt_fail 'Invalid operation.'
+    IFS= read -r ip < "$tt_cfg/ip"; IFS= read -r net < "$tt_cfg/network"
+    printf 'API: https://%s:8443/cgi-bin/testertool\n' "$ip"
+    id=$(tt_current_wifi "$net") || id=
+    if [ -n "$id" ]; then
+      printf 'SSID: %s\n' "$(tt_wifi_ssid "$id")"
+      if key=$(tt_wifi_password); then
+        printf 'Wi-Fi password: %s\n' "${key:-(open network)}"
+      else
+        printf 'Wi-Fi password: unavailable; use existing Wi-Fi credentials.\n'
+      fi
+    else
+      printf 'SSID: select a 2.4 GHz network in TesterTool.\n'
+    fi
+    printf 'API key: %s\n' "$(tt_api_key)"
+    cat "$tt_cfg/server.crt"
+    exit 0
+    ;;
+  secret-wifi) [ "$#" = 1 ] || exit 1; tt_wifi_password; exit $?;;
+esac
+mkdir /var/lock/testertool.lock 2>/dev/null || tt_fail 'TesterTool is busy.'
+tmp= backup= changed=0 was_running=0
+cleanup(){
+  local rc=$?
+  trap - EXIT
+  if [ "$changed" = 1 ]; then
+    "$tt_service" stop >/dev/null 2>&1 || :
+    if [ -d "$backup" ]; then
+      rm -rf "$tt_cfg"
+      mv "$backup" "$tt_cfg"
+    fi
+    [ "$was_running" != 1 ] || "$tt_service" start >/dev/null 2>&1 || :
+  fi
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  rmdir /var/lock/testertool.lock 2>/dev/null || :
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+case "${1:-}" in
+  rotate)
+    [ "$#" = 1 ] && [ -f "$tt_cfg/token" ] || tt_fail 'Invalid operation.'
+    tmp=$(mktemp "$tt_cfg/.token.XXXXXX")
+    openssl rand -hex 32 > "$tmp"
+    mv -f "$tmp" "$tt_cfg/token"
+    ;;
+  service)
+    [ "$#" = 2 ] || tt_fail 'Invalid service action.'
+    case "$2" in start|stop|restart|enable|disable) "$tt_service" "$2";; *) tt_fail 'Invalid service action.';; esac
+    ;;
+  network)
+    [ "$#" = 2 ] || [ "$#" = 3 ] || tt_fail 'Invalid network.'
+    net="$2"; profile="${3:-}"
+    IFS= read -r wan < "$tt_cfg/wan"
+    pair=$(tt_network "$net" "" "$wan") || tt_fail 'Select an active, static private LAN.'
+    if [ -n "$profile" ]; then
+      tt_wifi_segment "$profile" "$net" || tt_fail 'Invalid Wi-Fi selection.'
+      ssid=$(tt_wifi_ssid "$profile") || tt_fail 'Invalid Wi-Fi name.'
+    else
+      ssid=
+    fi
+    set -- $pair; ip="$1"; prefix="$2"
+    IFS= read -r oldip < "$tt_cfg/ip"; IFS= read -r oldnet < "$tt_cfg/network"
+    IFS= read -r oldsubnet < "$tt_cfg/source_subnet"
+    if [ "$ip/$prefix" = "$oldsubnet" ] && [ "$oldip" = "$ip" ] && [ "$oldnet" = "$net" ]; then
+      tmp=$(mktemp "$tt_cfg/.wifi.XXXXXX")
+      printf '%s\n%s\n' "$profile" "$ssid" > "$tmp"
+      mv "$tmp" "$tt_cfg/wifi_profile"
+      exit 0
+    fi
+    tmp=$(mktemp -d /etc/.testertool-network.XXXXXX)
+    cp -a "$tt_cfg" "$tmp/new"
+    backup="$tmp/old"
+    printf '%s\n' "$ip" > "$tmp/new/ip"
+    printf '%s\n' "$net" > "$tmp/new/network"
+    printf '%s/%s\n' "$ip" "$prefix" > "$tmp/new/source_subnet"
+    printf '%s\n%s\n' "$profile" "$ssid" > "$tmp/new/wifi_profile"
+    [ "$oldip" = "$ip" ] || tt_cert "$tmp/new" "$ip"
+    if "$tt_service" running; then was_running=1; "$tt_service" stop; fi
+    changed=1
+    mv "$tt_cfg" "$backup"
+    mv "$tmp/new" "$tt_cfg"
+    "$tt_service" start
+    tt_probe "$tt_cfg" "$ip" || tt_fail 'HTTPS check failed; the previous network will be restored.'
+    [ "$was_running" = 1 ] || "$tt_service" stop
+    changed=0
+    ;;
+  *) tt_fail 'Usage: testertoolctl show | rotate | network NAME [WIFI_PROFILE] | service ACTION';;
+esac

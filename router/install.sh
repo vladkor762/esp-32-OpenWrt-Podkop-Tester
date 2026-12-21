@@ -21,7 +21,8 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -sha256 -node
   -keyout "$cfg/server.key" -out "$cfg/server.crt" -subj "/CN=$LAN_IP" \
   -addext "subjectAltName=IP:$LAN_IP" -addext "basicConstraints=critical,CA:TRUE"
 cp cudy-api.cgi "$cfg/www/cgi-bin/pult"
-chmod 700 "$cfg/www/cgi-bin/pult"
+# uhttpd requires S_IXOTH on CGI executables. The config directory stays 0700.
+chmod 755 "$cfg/www/cgi-bin/pult"
 cat > /etc/init.d/cudy-remote <<'SERVICE'
 #!/bin/sh /etc/rc.common
 START=95

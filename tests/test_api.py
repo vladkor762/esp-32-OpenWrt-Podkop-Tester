@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-API = pathlib.Path(__file__).parents[1] / "router" / "cudy-api.cgi"
+API = pathlib.Path(__file__).parents[1] / "router" / "testertool.cgi"
 MOCK = {
     "uci": 'case "$*" in *sing-box.main.conffile) [ -n "$MOCK_CONFIG" ] && echo "$MOCK_CONFIG";; *) exit 1;; esac',
     "nft": '[ "${MOCK_ACTIVE:-1}" = 1 ]',
@@ -41,9 +41,9 @@ class APIProbe(unittest.TestCase):
         (self.root / "token").write_text(self.token + "\n")
         (self.root / "ip").write_text("192.168.2.1\n")
         script = API.read_text().replace("PATH=/usr", f"PATH={self.root}/bin:/usr", 1)
-        script = script.replace("cfg=/etc/cudy-remote", f"cfg={self.root}")
+        script = script.replace("cfg=/etc/testertool", f"cfg={self.root}")
         script = script.replace("init=/etc/init.d/podkop", f"init={self.root}/bin/init")
-        script = script.replace("/tmp/cudy-remote.lock", str(self.root / "lock"))
+        script = script.replace("/tmp/testertool-action.lock", str(self.root / "lock"))
         self.script = self.root / "test.cgi"
         self.script.write_text(script)
 

@@ -202,7 +202,7 @@ String h(const String& s){
   return out;
 }
 bool validUrl(const String& url){
-  if(!url.startsWith("https://")||url.length()>150||!url.endsWith("/cgi-bin/pult"))return false;
+  if(!url.startsWith("https://")||url.length()>150||!url.endsWith("/cgi-bin/testertool"))return false;
   int p=url.indexOf('/',8);if(p<0)return false;
   String host=url.substring(8,p);int colon=host.indexOf(':');
   if(colon<0||host.substring(colon)!=":8443")return false;
@@ -236,11 +236,11 @@ void loadProfiles(){
 }
 void portal(){
   if(!ap){web.send(404,"text/plain","Not available");return;}
-  String out=F("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Cudy Remote</title><style>body{background:#121820;color:#eee;font:18px system-ui;max-width:38em;margin:1.2em auto;padding:0 12px}input,textarea,button{box-sizing:border-box;font:inherit;width:100%;margin:5px 0;padding:8px}article{border:1px solid #49586c;padding:8px;margin:6px 0}small{color:#abc}</style><h2>Cudy Remote</h2><p>Профили Wi-Fi, сверху приоритетнее. Скрытый SSID можно вписать вручную. До шести профилей. Для RSSI без управления достаточно Wi-Fi.</p>");
+  String out=F("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>TesterTool</title><style>body{background:#121820;color:#eee;font:18px system-ui;max-width:38em;margin:1.2em auto;padding:0 12px}input,textarea,button{box-sizing:border-box;font:inherit;width:100%;margin:5px 0;padding:8px}article{border:1px solid #49586c;padding:8px;margin:6px 0}small{color:#abc}</style><h2>TesterTool</h2><p>Профили Wi-Fi, сверху приоритетнее. Скрытый SSID можно вписать вручную. До шести профилей. Для RSSI без управления достаточно Wi-Fi.</p>");
   for(unsigned i=0;i<nnet;i++){
     out+="<article>"+h(nets[i].ssid)+"<br><small>"+h(nets[i].url)+"</small><form method=post action=/delete><button name=i value="+String(i)+">Удалить</button></form></article>";
   }
-  out+=F(R"PORTAL(<form id=profile method=post action=/add><label>Имя сети Wi-Fi<input name=s maxlength=32 required placeholder='SSID'></label><label>Пароль сети Wi-Fi<input name=p type=password maxlength=63></label><p><small>Для управления роутером заполните следующие три поля. Для измерения сигнала их можно оставить пустыми.</small></p><label>HTTPS-адрес API<input name=u maxlength=160 placeholder='https://192.168.2.1:8443/cgi-bin/pult'></label><label>Ключ API<input name=t type=password maxlength=128 placeholder='64 символа токена'></label><label>Сертификат PEM<textarea name=c rows=5 maxlength=2600 placeholder='Весь блок BEGIN … END CERTIFICATE'></textarea></label><input type=hidden name=e><p id=err role=alert style='color:#ffb5ab' hidden></p><button id=save>Сохранить профиль</button></form><form method=post action=/done><button>Готово и подключиться</button></form><p><small>Чтобы заменить сохранённый SSID, сохраните его снова. Пароли на странице не показываются.</small></p><script>
+  out+=F(R"PORTAL(<form id=profile method=post action=/add><label>Имя сети Wi-Fi<input name=s maxlength=32 required placeholder='SSID'></label><label>Пароль сети Wi-Fi<input name=p type=password maxlength=63></label><p><small>Для управления роутером заполните следующие три поля. Для измерения сигнала их можно оставить пустыми.</small></p><label>HTTPS-адрес API<input name=u maxlength=160 placeholder='https://192.168.2.1:8443/cgi-bin/testertool'></label><label>Ключ API<input name=t type=password maxlength=128 placeholder='64 символа токена'></label><label>Сертификат PEM<textarea name=c rows=5 maxlength=2600 placeholder='Весь блок BEGIN … END CERTIFICATE'></textarea></label><input type=hidden name=e><p id=err role=alert style='color:#ffb5ab' hidden></p><button id=save>Сохранить профиль</button></form><form method=post action=/done><button>Готово и подключиться</button></form><p><small>Чтобы заменить сохранённый SSID, сохраните его снова. Пароли на странице не показываются.</small></p><script>
 const form=document.getElementById('profile'),err=document.getElementById('err'),button=document.getElementById('save');
 form.addEventListener('submit',async ev=>{
   ev.preventDefault(); err.hidden=true; button.disabled=true;
@@ -250,7 +250,7 @@ form.addEventListener('submit',async ev=>{
     const res=await fetch('/add',{method:'POST',body:data});
     if(res.status===204){location.replace('/');return;}
     err.textContent=(await res.text())||'Не удалось сохранить профиль.';
-  } catch(e) {err.textContent='Нет связи с ESP32. Проверьте подключение к Cudy-Setup и повторите попытку.';}
+  } catch(e) {err.textContent='Нет связи с ESP32. Проверьте подключение к TesterTool-Setup и повторите попытку.';}
   button.disabled=false;err.hidden=false;
 });
 </script>)PORTAL");
@@ -264,7 +264,7 @@ void startAP(){
   pendingLog=shownLog="";logLoading=wantNodes=wantBatch=wantStatus=false;
   char pw[16];snprintf(pw,sizeof(pw),"C%08lX",(unsigned long)esp_random());apPass=pw;
   WiFi.disconnect(false,false);WiFi.mode(WIFI_AP);
-  if(!WiFi.softAP("Cudy-Setup",apPass.c_str(),1,0,1)){WiFi.mode(WIFI_STA);banner="Ошибка точки Wi-Fi";repaint=true;return;}
+  if(!WiFi.softAP("TesterTool-Setup",apPass.c_str(),1,0,1)){WiFi.mode(WIFI_STA);banner="Ошибка точки Wi-Fi";repaint=true;return;}
   ap=true;apUntil=millis()+300000;web.begin();page=HOME;repaint=true;
 }
 void endAP(){
@@ -323,7 +323,7 @@ void webSetup(){
     else if(p.pass.length()>63||(!p.pass.isEmpty()&&p.pass.length()<8))invalid="Пароль Wi-Fi: от 8 до 63 символов. Для открытой сети оставьте поле пустым.";
     else if(p.url.isEmpty()&&(!p.token.isEmpty()||!p.cert.isEmpty()))invalid="HTTPS-адрес API: введите адрес. Серый текст в поле не сохраняется.";
     else if(!p.url.isEmpty()){
-      if(!validUrl(p.url))invalid="HTTPS-адрес API: нужен локальный IP и адрес вида https://192.168.2.1:8443/cgi-bin/pult без ?op=status.";
+      if(!validUrl(p.url))invalid="HTTPS-адрес API: нужен локальный IP и адрес вида https://192.168.2.1:8443/cgi-bin/testertool без ?op=status.";
       else if(!validToken(p.token))invalid="Ключ API: вставьте только токен из 64 символов (0–9 и a–f).";
       else if(p.cert.length()>2450||!p.cert.startsWith("-----BEGIN CERTIFICATE-----\n")||!p.cert.endsWith("\n-----END CERTIFICATE-----"))
         invalid="Сертификат PEM: вставьте весь блок BEGIN … END CERTIFICATE вместе с переносами строк.";
@@ -546,7 +546,7 @@ void drawGlyph(int x,int y,uint8_t idx,uint16_t color,int scale){
   for(int row=0;row<UI_FONT_HEIGHT;row++){
     const int y0=y+row*scale;
     if(!screen.intersectsBand(y0,scale))continue;
-    uint16_t levels=pgm_read_word(&cudyFont[idx][row]);
+    uint16_t levels=pgm_read_word(&testerToolFont[idx][row]);
     for(int col=0;levels;col++,levels>>=2){
       const unsigned alpha=levels&3;
       if(alpha)screen.blendRect(x+col*scale,y0,scale,color,alpha);
@@ -571,7 +571,7 @@ void txt(int x,int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1,int
 }
 void drawSetup(){
   txt(8,4,"Настройка Wi-Fi",ST77XX_CYAN);
-  txt(8,22,"Сеть: Cudy-Setup");
+  txt(8,22,"TesterTool-Setup");
   txt(8,39,"Пароль:",MUTED_TEXT);
   screen.drawRoundRect(7,54,146,34,4,ST77XX_CYAN);
   // Built-in ASCII font, nine fixed-width characters (108 px at 2x).
@@ -751,11 +751,11 @@ void setup(){
   attachInterrupt(digitalPinToInterrupt(A),rotateInput,CHANGE);
   attachInterrupt(digitalPinToInterrupt(B),rotateInput,CHANGE);
   SPI.begin(CLK,-1,MOSI_PIN,CS);tft.initR(INITR_BLACKTAB);tft.setRotation(1);
-  prefs.begin("cudy-remote",false);
+  prefs.begin("testertool",false);
   setClock(prefs.getULong("epoch",0));
   loadProfiles();webSetup();
   inputQ=xQueueCreate(1,sizeof(Job));replyQ=xQueueCreate(1,sizeof(Answer));
-  if(!inputQ||!replyQ||xTaskCreate(networkWorker,"cudyHTTPS",12288,nullptr,1,nullptr)!=pdPASS){
+  if(!inputQ||!replyQ||xTaskCreate(networkWorker,"testerToolTLS",12288,nullptr,1,nullptr)!=pdPASS){
     for(int y=0;y<DisplayBand::H;y+=DisplayBand::ROWS){
       screen.beginBand(y);txt(8,15,"Не хватает памяти",ST77XX_RED);screen.present();
     }

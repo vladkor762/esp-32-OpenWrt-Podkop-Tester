@@ -45,7 +45,7 @@ for c in chars:
 assert len(bitmaps)==161
 assert bitmaps['Ё']!=bitmaps['Е'] and bitmaps['ё']!=bitmaps['е']
 assert bitmaps['0']!=bitmaps['O'] and bitmaps['B']!=bitmaps['8']
-a.output.write_text('#pragma once\n#include <Arduino.h>\n\n// TFT raster glyphs from DejaVu Sans Mono; see FONT-LICENSE.txt.\n// Seven 2-bit coverage values per row, least significant pair at the left.\nconstexpr int UI_FONT_HEIGHT=14, UI_FONT_ADVANCE=7;\nstatic const uint16_t cudyFont[161][UI_FONT_HEIGHT] PROGMEM={\n'+'\n'.join('  {'+','.join(f'0x{x:04x}' for x in rows)+'}, // U+'+format(ord(c),'04X') for c,rows in bitmaps.items())+'\n};\n')
+a.output.write_text('#pragma once\n#include <Arduino.h>\n\n// TFT raster glyphs from DejaVu Sans Mono; see FONT-LICENSE.txt.\n// Seven 2-bit coverage values per row, least significant pair at the left.\nconstexpr int UI_FONT_HEIGHT=14, UI_FONT_ADVANCE=7;\nstatic const uint16_t testerToolFont[161][UI_FONT_HEIGHT] PROGMEM={\n'+'\n'.join('  {'+','.join(f'0x{x:04x}' for x in rows)+'}, // U+'+format(ord(c),'04X') for c,rows in bitmaps.items())+'\n};\n')
 if a.preview:
     copies=2 if a.before else 1
     im=Image.new('RGB',(160*copies,128),(8,8,8))

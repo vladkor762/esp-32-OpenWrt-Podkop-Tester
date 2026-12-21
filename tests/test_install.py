@@ -10,13 +10,13 @@ import unittest
 
 ROUTER = Path(__file__).parents[1] / "router"
 TARGETS = (
-    "/usr/libexec/rpcd/openwrt-pult",
-    "/usr/share/luci/menu.d/luci-app-openwrt-pult.json",
-    "/usr/share/rpcd/acl.d/luci-app-openwrt-pult.json",
+    "/usr/libexec/rpcd/testertool",
+    "/usr/share/luci/menu.d/luci-app-testertool.json",
+    "/usr/share/rpcd/acl.d/luci-app-testertool.json",
     "/usr/share/ucode/luci/testertool_secrets.uc",
-    "/www/luci-static/resources/view/openwrt-pult/settings.js",
+    "/www/luci-static/resources/view/testertool/settings.js",
 )
-TEST_PATHS = ("/etc/", "/usr/libexec/", "/usr/sbin/openwrt-pultctl", "/usr/share/", "/www/luci-static/", "/var/lock/", "/tmp/luci-indexcache")
+TEST_PATHS = ("/etc/", "/usr/libexec/", "/usr/sbin/testertoolctl", "/usr/share/", "/www/luci-static/", "/var/lock/", "/tmp/luci-indexcache")
 IP = "192.168.2.1"
 
 
@@ -30,7 +30,7 @@ class InstallWithMocks(unittest.TestCase):
         self.bin.mkdir()
         for parts in ("etc/init.d", "usr/sbin", "usr/share/luci/menu.d", "var/lock", "tmp"):
             (self.root / parts).mkdir(parents=True)
-        for file in ("install.sh", "pult-common.sh", "openwrt-pultctl", "uninstall.sh"):
+        for file in ("install.sh", "testertool-common.sh", "testertoolctl", "uninstall.sh"):
             source = (ROUTER / file).read_text()
             source = re.sub("|".join(map(re.escape, TEST_PATHS)), lambda m: str(self.root) + m[0], source)
             source = source.replace("PATH=/usr", f"PATH={self.bin}:/usr")
@@ -48,7 +48,7 @@ mock_command() {
 }
 """)
             (self.stage / file).write_text(source)
-        (self.stage / "cudy-api.cgi").write_text("#!/bin/sh\n")
+        (self.stage / "testertool.cgi").write_text("#!/bin/sh\n")
         for path in TARGETS:
             stage_file = Path(str(self.stage / "luci-root") + str(self.root) + path)
             stage_file.parent.mkdir(parents=True, exist_ok=True)
@@ -58,7 +58,7 @@ mock_command() {
                 contents = re.sub("|".join(map(re.escape, TEST_PATHS)), lambda m: str(self.root) + m[0], contents)
                 contents = contents.replace("PATH=/usr", f"PATH={self.bin}:/usr")
             stage_file.write_text(contents)
-        self.fixture(self.stage / "cudy-remote.init", """
+        self.fixture(self.stage / "testertool.init", """
 case "$1" in
  start) touch "$ROOT/running";;
  stop) rm -f "$ROOT/running";;
@@ -94,7 +94,7 @@ case "$*" in
 esac""",
             "curl": """
 IFS= read -r h
-grep -qx 'header = "Authorization: Bearer '$(cat "$ROOT/etc/cudy-remote/token")'"' <<END || exit 22
+grep -qx 'header = "Authorization: Bearer '$(cat "$ROOT/etc/testertool/token")'"' <<END || exit 22
 $h
 END
 [ -f "$ROOT/running" ] || exit 1
@@ -126,15 +126,15 @@ echo '{"ok":true}'""",
         return self.run_script("install.sh", *args or (IP,), **env)
 
     def assert_clean(self):
-        self.assertFalse((self.root / "etc/cudy-remote").exists())
-        self.assertFalse((self.root / "etc/init.d/cudy-remote").exists())
+        self.assertFalse((self.root / "etc/testertool").exists())
+        self.assertFalse((self.root / "etc/init.d/testertool").exists())
         self.assertFalse((self.root / "enabled").exists())
         self.assertFalse((self.root / "running").exists())
 
     def test_luci_rpc_filters_networks_and_credentials(self):
         install = self.install()
         self.assertEqual(install.returncode, 0, install.stderr)
-        rpc = self.root / "usr/libexec/rpcd/openwrt-pult"
+        rpc = self.root / "usr/libexec/rpcd/testertool"
         def call(*args, data=""):
             proc = subprocess.run(["sh", rpc, *args], input=data, text=True, capture_output=True,
                                   env={**os.environ, "ROOT": str(self.root)}, check=True)
@@ -152,8 +152,8 @@ echo '{"ok":true}'""",
         self.assertFalse(call("call", "configure", data='{"network":"wan"}')["ok"])
         self.assertFalse(call("call", "configure", data='{"network":"lan; reboot"}')["ok"])
         self.assertTrue(call("call", "configure", data='{"network":"guest"}')["ok"])
-        cfg = self.root / "etc/cudy-remote"
-        ctl = self.root / "usr/sbin/openwrt-pultctl"
+        cfg = self.root / "etc/testertool"
+        ctl = self.root / "usr/sbin/testertoolctl"
         self.assertEqual(self.run_script(str(ctl), "secret-wifi").returncode, 1)
         self.assertTrue(call("call", "configure", data='{"network":"lan","profile":"@wifi-iface[0]"}')["ok"])
         self.assertEqual(self.run_script(str(ctl), "secret-wifi").stdout, "mock-network-secret")
@@ -189,16 +189,16 @@ echo '{"ok":true}'""",
     def test_install_network_change_rotation_and_uninstall(self):
         install = self.install()
         self.assertEqual(install.returncode, 0, install.stderr)
-        cfg = self.root / "etc/cudy-remote"
+        cfg = self.root / "etc/testertool"
         token = (cfg / "token").read_text()
         self.assertRegex(token.strip(), r"^[0-9a-f]{64}$")
         self.assertNotIn(token.strip(), install.stdout + install.stderr)
         self.assertFalse((self.root / "apk_calls").exists())
         self.assertEqual((cfg / "token").stat().st_mode & 0o777, 0o600)
-        self.assertEqual((cfg / "www/cgi-bin/pult").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((cfg / "www/cgi-bin/testertool").stat().st_mode & 0o777, 0o755)
         self.assertEqual((cfg / "source_subnet").read_text().strip(), IP + "/24")
         self.assertNotEqual(self.install().returncode, 0)  # refuses overwrite
-        ctl = self.root / "usr/sbin/openwrt-pultctl"
+        ctl = self.root / "usr/sbin/testertoolctl"
         self.assertNotEqual(self.run_script(str(ctl), "network", "guest", PROBE_FAIL="1").returncode, 0)
         self.assertEqual((cfg / "ip").read_text().strip(), IP)
         self.assertTrue((self.root / "running").exists())

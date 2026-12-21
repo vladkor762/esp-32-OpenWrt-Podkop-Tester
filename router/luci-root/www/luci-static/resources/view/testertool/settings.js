@@ -3,7 +3,7 @@
 'require rpc';
 'require ui';
 
-const object = 'openwrt-pult';
+const object = 'testertool';
 const getInfo = rpc.declare({object, method:'info', reject:true});
 const getNetworks = rpc.declare({object, method:'networks', reject:true});
 const configure = rpc.declare({object, method:'configure', params:['network','profile'], reject:true});
@@ -16,6 +16,7 @@ const css = [
 	'#tt-view .tt-card{min-width:0;margin:0;padding:1.15rem;border:1px solid currentColor;border-color:color-mix(in srgb,currentColor 22%, transparent);border-radius:.7rem}',
 	'#tt-view .tt-card h3{margin:0 0 .7rem}',
 	'#tt-view .tt-wide{grid-column:1/-1}',
+	'#tt-view .tt-service{display:flex;flex-direction:column;align-items:flex-start;gap:.55rem}',
 	'#tt-view .tt-row{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin:.35rem 0 .6rem}',
 	'#tt-view .tt-field{margin-block:.65rem;min-width:0}',
 	'#tt-view .tt-field label{font-weight:bold;display:block;margin-bottom:.3rem}',
@@ -66,9 +67,9 @@ function confirm(title, message, action, fn) {
 	ui.showModal(title, [E('p', {}, message), row([no, yes])]);
 }
 
-async function secretRequest(field) {
+async function secretRequest(field, signal) {
 	const reply = await fetch(L.url('admin', 'services', 'TesterTool', 'secrets'), {
-		method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error',
+		method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error', signal,
 		body:new URLSearchParams({token:L.session.getToken(), field})
 	});
 	if (!reply.ok) throw new Error('secret_unavailable');
@@ -120,15 +121,19 @@ return view.extend({
 			enable:'Включение автозапуска…', disable:'Отключение автозапуска…'};
 		const control = (label, code, cls) =>
 			button(label, () => run(actions[code], () => service(code)), cls);
-		const serviceButtons = status.running ? [
-			control('Перезапустить','restart','cbi-button-apply'),
-			button('Остановить', () => confirm('Остановить TesterTool?',
-				'Пульт потеряет доступ к API. Podkop продолжит работать.', 'Остановить',
-				() => run(actions.stop, () => service('stop'))), 'cbi-button-negative')
-		] : [control('Запустить','start','cbi-button-apply')];
-		const stats = row([
+		const restart = control('Перезапустить','restart','cbi-button-apply');
+		restart.disabled = !status.running;
+		const serviceActions = E('div', {class:'tt-service'}, [
 			E('span', {class:'tt-chip'}, status.running ? '● Сервис работает' : '○ Сервис остановлен'),
-			E('span', {class:'tt-chip'}, status.enabled ? 'Автозапуск включён' : 'Автозапуск выключен')
+			E('span', {class:'tt-chip'}, status.enabled ? 'Автозапуск включён' : 'Автозапуск выключен'),
+			restart,
+			status.running ?
+				button('Остановить', () => confirm('Остановить TesterTool?',
+					'Пульт потеряет доступ к API. Podkop продолжит работать.', 'Остановить',
+					() => run(actions.stop, () => service('stop'))), 'cbi-button-negative') :
+				control('Запустить','start','cbi-button-apply'),
+			status.enabled ? control('Выключить автозапуск','disable') :
+				control('Включить автозапуск','enable')
 		]);
 
 		const iface = select('tt-network');
@@ -168,64 +173,87 @@ return view.extend({
 			return field(id, label, row([input, copy]));
 		};
 
+		const preference = 'testertool.hide-credentials';
+		const hideSecrets = E('input', {id:'tt-hide-credentials',type:'checkbox'});
+		try { hideSecrets.checked = window.localStorage.getItem(preference) === '1'; }
+		catch (_) { hideSecrets.checked = false; }
+		hideSecrets.disabled = !canReveal;
+		const hidden = () => !canReveal || hideSecrets.checked;
+
 		const secret = (id, label, name, available) => {
 			const input = textInput(id, 'password');
-			input.placeholder = available ? 'Скрыто' : 'Не задано';
-			let timer, serial = 0;
-			const flip = button('Показать', async () => {
-				if (input.value) { clear(); return; }
-				const mine = ++serial;
-				flip.disabled = true;
-				try {
-					const value = await secretRequest(name);
-					if (mine !== serial) return;
-					if (!value) { tell(label + ': не задан.'); return; }
-					input.value = value;
-					input.type = 'text';
-					flip.textContent = 'Скрыть';
-					copy.disabled = false;
-					timer = window.setTimeout(clear, 30000);
-				} catch (_) { if (mine === serial) tell('Ключ или пароль недоступен. Проверьте права и HTTPS.'); }
-				finally { if (mine === serial) flip.disabled = false; }
-			});
+			let pending = null;
 			const copy = button('Копировать', async () => {
-				if (input.value) tell(await copyField(input) ? label + ': скопировано.' : 'Текст выделен. Скопируйте его вручную.');
+				if (hidden() || !input.value) return;
+				tell(await copyField(input) ? label + ': скопировано.' : 'Текст выделен. Скопируйте его вручную.');
 			});
-			function clear() {
-				++serial;
-				window.clearTimeout(timer);
-				input.value = '';
+			const clear = () => {
+				if (pending) pending.abort();
+				pending = null;
 				input.type = 'password';
-				flip.textContent = 'Показать';
-				flip.disabled = !canReveal || !available;
+				input.value = '';
+				input.placeholder = available ? 'Скрыто' : 'Не задано';
 				copy.disabled = true;
-			}
+			};
+			const show = async () => {
+				clear();
+				if (hidden() || !available) return;
+				const request = new AbortController();
+				pending = request;
+				input.placeholder = 'Загрузка…';
+				try {
+					const value = await secretRequest(name, request.signal);
+					if (pending !== request || hidden()) return;
+					if (!value) { input.placeholder = 'Не задано'; return; }
+					input.type = 'text';
+					input.value = value;
+					copy.disabled = false;
+				} catch (_) {
+					if (pending === request && !hidden()) input.placeholder = 'Недоступно';
+				} finally {
+					if (pending === request) pending = null;
+				}
+			};
 			clear();
-			window.addEventListener('pagehide', clear, {once:true});
-			return field(id, label, row(canReveal ? [input, flip, copy] : [input]));
+			return {show, clear, element:field(id, label, row(canReveal ? [input, copy] : [input]))};
 		};
 
 		const rotateButton = button('Заменить ключ API', () => confirm('Заменить ключ API?',
 			'Текущий ключ сразу перестанет работать. Обновите ключ в профиле ESP32.',
 			'Заменить', () => run('Замена ключа…', rotate)), 'cbi-button-negative');
+		const wifiSecret = secret('tt-wifi-key','Пароль Wi-Fi','wifi_password',
+			!!(selectedWifi && !selectedWifi.open));
+		const apiSecret = secret('tt-api-key','Ключ API','api_key', status.token_set === true);
+		const credentials = [wifiSecret, apiSecret];
+		const updateVisibility = () => {
+			for (const item of credentials) {
+				if (hidden()) item.clear();
+				else item.show();
+			}
+		};
+		hideSecrets.addEventListener('change', () => {
+			try { window.localStorage.setItem(preference, hideSecrets.checked ? '1' : '0'); } catch (_) {}
+			updateVisibility();
+		});
+		window.addEventListener('pagehide', () => credentials.forEach(item => item.clear()));
+		window.addEventListener('pageshow', event => { if (event.persisted) updateVisibility(); });
 		const setup = [
+			row([E('label', {for:'tt-hide-credentials'}, [hideSecrets, ' Скрыть пароль и API ключ'])]),
 			copyNamed('tt-ssid','Имя сети (SSID)', actualSsid),
-			secret('tt-wifi-key','Пароль Wi-Fi','wifi_password', !!(selectedWifi && !selectedWifi.open)),
-			copyNamed('tt-url','Адрес API', status.ip ? 'https://' + status.ip + ':8443/cgi-bin/pult' : ''),
-			secret('tt-api-key','Ключ API','api_key', status.token_set === true),
+			wifiSecret.element,
+			copyNamed('tt-url','Адрес API', status.ip ? 'https://' + status.ip + ':8443/cgi-bin/testertool' : ''),
+			apiSecret.element,
 			copyNamed('tt-cert','Сертификат PEM', status.certificate, true),
 			row([rotateButton])
 		];
 		if (!canReveal) setup.push(E('p', {class:'tt-hint'}, [
 			'Ключ и пароль доступны только через защищённую страницу или по SSH: ',
-			E('code', {}, 'openwrt-pultctl show')
+			E('code', {}, 'testertoolctl show')
 		]));
-		else setup.push(hint('Показанные ключ и пароль скрываются через 30 секунд.'));
+		else setup.push(hint('Настройка видимости сохраняется только в этом браузере.'));
 
 		host.appendChild(E('div', {class:'tt-grid'}, [
-			card('Сервис', [stats,row(serviceButtons),row([
-				status.enabled ? control('Выключить автозапуск','disable') : control('Включить автозапуск','enable')
-			])]),
+			card('Сервис', [serviceActions]),
 			card('Сеть пульта', [
 				field('tt-network','Интерфейс OpenWrt',iface),field('tt-wifi','Сеть Wi-Fi 2,4 ГГц (SSID)',wifi),row([apply]),
 				hint('Выбор не меняет Wi-Fi и не изолирует SSID, если они используют один интерфейс.'),
@@ -233,6 +261,7 @@ return view.extend({
 			]),
 			card('Настройка ESP32',setup,true)
 		]));
+		updateVisibility();
 		return host;
 	},
 	handleSaveApply:null,

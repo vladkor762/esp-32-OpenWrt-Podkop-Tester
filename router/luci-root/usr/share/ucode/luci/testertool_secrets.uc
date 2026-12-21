@@ -10,7 +10,7 @@ function respond(http, code, reason, data) {
 
 export function reveal(env) {
 	const h = env.http, c = env.ctx;
-	const grant = c.authacl?.['access-group']?.['luci-app-openwrt-pult'];
+	const grant = c.authacl?.['access-group']?.['luci-app-testertool'];
 	// uhttpd supplies HTTPS from the actual TLS connection, not a request header.
 	if (h.getenv('HTTPS') != 'on' || h.getenv('REQUEST_METHOD') != 'POST' ||
 	    length(h.getenv('QUERY_STRING') ?? '') ||
@@ -23,12 +23,12 @@ export function reveal(env) {
 	const field = h.formvalue('field');
 	let value;
 	if (field == 'api_key') {
-		value = trim(readfile('/etc/cudy-remote/token') ?? '');
+		value = trim(readfile('/etc/testertool/token') ?? '');
 		if (!match(value, /^[a-f0-9]{64}$/))
 			value = null;
 	}
 	else if (field == 'wifi_password') {
-		const proc = popen('/usr/sbin/openwrt-pultctl secret-wifi', 'r');
+		const proc = popen('/usr/sbin/testertoolctl secret-wifi', 'r');
 		if (proc) {
 			value = proc.read('all');
 			if (proc.close() != 0 || length(value ?? '') > 63)

@@ -6,13 +6,13 @@ const assert = require('node:assert/strict');
 
 const root = path.join(__dirname, '../router/luci-root');
 const source = fs.readFileSync(path.join(root, 'usr/share/ucode/luci/testertool_secrets.uc'), 'utf8');
-const menu = JSON.parse(fs.readFileSync(path.join(root, 'usr/share/luci/menu.d/luci-app-openwrt-pult.json'), 'utf8'));
-const acl = JSON.parse(fs.readFileSync(path.join(root, 'usr/share/rpcd/acl.d/luci-app-openwrt-pult.json'), 'utf8'));
+const menu = JSON.parse(fs.readFileSync(path.join(root, 'usr/share/luci/menu.d/luci-app-testertool.json'), 'utf8'));
+const acl = JSON.parse(fs.readFileSync(path.join(root, 'usr/share/rpcd/acl.d/luci-app-testertool.json'), 'utf8'));
 const route = menu['admin/services/TesterTool/secrets'];
 assert.deepEqual(route.auth.methods, ['cookie:sysauth_https']);
 assert.equal(route.action.post, true);
 assert.equal(route.action.type, 'function');
-assert(!acl['luci-app-openwrt-pult'].write.ubus['openwrt-pult'].includes('reveal'));
+assert(!acl['luci-app-testertool'].write.ubus['testertool'].includes('reveal'));
 
 // Ucode's `in` checks array membership; JavaScript's checks array property names.
 const executable = source.replace(/^import .*\n/m, '').replace(/^export function /m, 'function ')
@@ -23,8 +23,8 @@ let reads = 0;
 const evaluate = new Function('readfile','popen','trim','type','match','length','sprintf',
   executable + '\nreturn reveal;');
 const reveal = evaluate(
-  file => { reads++; assert.equal(file, '/etc/cudy-remote/token'); return fixtureKey + '\n'; },
-  cmd => { reads++; assert.equal(cmd, '/usr/sbin/openwrt-pultctl secret-wifi'); return {read:() => fixtureWifi, close:() => 0}; },
+  file => { reads++; assert.equal(file, '/etc/testertool/token'); return fixtureKey + '\n'; },
+  cmd => { reads++; assert.equal(cmd, '/usr/sbin/testertoolctl secret-wifi'); return {read:() => fixtureWifi, close:() => 0}; },
   x => x.trim(), x => typeof x, (x, p) => x.match(p), x => x.length, (_, x) => JSON.stringify(x)
 );
 function request({https='on',method='POST',query='',cookie='session',user='root',write=true,csrf='csrf',field='api_key'} = {}) {
@@ -39,7 +39,7 @@ function request({https='on',method='POST',query='',cookie='session',user='root'
     write: value => {body = JSON.parse(value);}
   };
   reveal({http:h,ctx:{authuser:user,authsession:'session',authtoken:'csrf',
-    authacl:{'access-group':{'luci-app-openwrt-pult':write?['read','write']:['read']}}}});
+    authacl:{'access-group':{'luci-app-testertool':write?['read','write']:['read']}}}});
   return {status,body,headers};
 }
 for (const opts of [{https:'off'},{method:'GET'},{query:'token=csrf'},{cookie:null},{cookie:'http-only-session'}, {user:'guest'},{write:false},{csrf:''}]) {

@@ -3,7 +3,7 @@
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
-cfg=/etc/cudy-remote
+cfg=/etc/testertool
 init=/etc/init.d/podkop
 probe=https://www.gstatic.com/generate_204
 IFS= read -r lan_ip < "$cfg/ip"
@@ -159,8 +159,8 @@ case "${REQUEST_METHOD:-}:${QUERY_STRING:-}" in
     ok "$(jq -cn --argjson lines "${entries:-[]}" '{ok:true,lines:$lines}')";;
   POST:op=start|POST:op=stop|POST:op=restart|POST:op=enable|POST:op=disable)
     action=${QUERY_STRING#op=}
-    mkdir /tmp/cudy-remote.lock 2>/dev/null || fail '409 Conflict' busy
-    trap 'rmdir /tmp/cudy-remote.lock 2>/dev/null || :' EXIT
+    mkdir /tmp/testertool-action.lock 2>/dev/null || fail '409 Conflict' busy
+    trap 'rmdir /tmp/testertool-action.lock 2>/dev/null || :' EXIT
     timeout 18 "$init" "$action" >/dev/null 2>&1 ||
       fail '503 Service Unavailable' command_failed
     case "$action" in

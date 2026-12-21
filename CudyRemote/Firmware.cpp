@@ -178,7 +178,20 @@ void portal(){
   for(unsigned i=0;i<nnet;i++){
     out+="<article>"+h(nets[i].ssid)+"<br><small>"+h(nets[i].url)+"</small><form method=post action=/delete><button name=i value="+String(i)+">Удалить</button></form></article>";
   }
-  out+=F("<form method=post action=/add><input name=s maxlength=32 required placeholder='SSID'><input name=p type=password maxlength=63 placeholder='Пароль Wi-Fi'><input name=u maxlength=150 placeholder='https://192.168.2.1:8443/cgi-bin/pult'><input name=t type=password maxlength=64 placeholder='Ключ API'><textarea name=c maxlength=2450 placeholder='Сертификат PEM'></textarea><input type=hidden id=e name=e><button onclick='document.getElementById(&quot;e&quot;).value=Math.floor(Date.now()/1000)'>Сохранить профиль</button></form><form method=post action=/done><button>Готово и подключиться</button></form><p><small>Чтобы заменить сохранённый SSID, сохрани его снова. Пароли на странице не показываются.</small></p>");
+  out+=F(R"PORTAL(<form id=profile method=post action=/add><label>Имя сети Wi-Fi<input name=s maxlength=32 required placeholder='SSID'></label><label>Пароль сети Wi-Fi<input name=p type=password maxlength=63></label><p><small>Для управления роутером заполни следующие три поля. Для измерения сигнала их можно оставить пустыми.</small></p><label>HTTPS-адрес API<input name=u maxlength=160 placeholder='https://192.168.2.1:8443/cgi-bin/pult'></label><label>Ключ API<input name=t type=password maxlength=128 placeholder='64 символа токена'></label><label>Сертификат PEM<textarea name=c rows=5 maxlength=2600 placeholder='Весь блок BEGIN … END CERTIFICATE'></textarea></label><input type=hidden name=e><p id=err role=alert style='color:#ffb5ab' hidden></p><button id=save>Сохранить профиль</button></form><form method=post action=/done><button>Готово и подключиться</button></form><p><small>Чтобы заменить сохранённый SSID, сохрани его снова. Пароли на странице не показываются.</small></p><script>
+const form=document.getElementById('profile'),err=document.getElementById('err'),button=document.getElementById('save');
+form.addEventListener('submit',async ev=>{
+  ev.preventDefault(); err.hidden=true; button.disabled=true;
+  const data=new URLSearchParams(new FormData(form));
+  data.set('e',String(Math.floor(Date.now()/1000))); data.set('f','1');
+  try {
+    const res=await fetch('/add',{method:'POST',body:data});
+    if(res.status===204){location.replace('/');return;}
+    err.textContent=(await res.text())||'Не удалось сохранить профиль.';
+  } catch(e) {err.textContent='Нет связи с ESP32. Проверь подключение к Cudy-Setup и повтори.';}
+  button.disabled=false;err.hidden=false;
+});
+</script>)PORTAL");
   web.sendHeader("Cache-Control","no-store");web.send(200,"text/html; charset=utf-8",out);
 }
 void redirectPortal(){web.sendHeader("Location","/");web.send(303,"text/plain","");}
@@ -241,21 +254,28 @@ void webSetup(){
     if(!ap||web.hasHeader("Origin")&&web.header("Origin")!="http://192.168.4.1"){web.send(403,"text/plain","");return;}
     Profile p{web.arg("s"),web.arg("p"),web.arg("u"),web.arg("t"),web.arg("c")};
     p.cert.replace("\r","");p.cert.trim();p.url.trim();p.token.trim();
-    if(p.ssid.isEmpty()||p.ssid.length()>32||p.pass.length()>63||(!p.pass.isEmpty()&&p.pass.length()<8)||
-       (!p.url.isEmpty()&&(!validUrl(p.url)||!validToken(p.token)||p.cert.length()>2450||
-       !p.cert.startsWith("-----BEGIN CERTIFICATE-----")||!p.cert.endsWith("-----END CERTIFICATE-----")))){
-      web.send(400,"text/plain; charset=utf-8","Проверь SSID, пароль, HTTPS-адрес, ключ и сертификат.");return;
+    const char* invalid=nullptr;
+    if(p.ssid.isEmpty()||p.ssid.length()>32)invalid="SSID: введи имя Wi-Fi длиной от 1 до 32 байт.";
+    else if(p.pass.length()>63||(!p.pass.isEmpty()&&p.pass.length()<8))invalid="Пароль Wi-Fi: от 8 до 63 символов. Для открытой сети оставь поле пустым.";
+    else if(p.url.isEmpty()&&(!p.token.isEmpty()||!p.cert.isEmpty()))invalid="HTTPS-адрес API: впиши адрес. Серый текст в поле не сохраняется.";
+    else if(!p.url.isEmpty()){
+      if(!validUrl(p.url))invalid="HTTPS-адрес API: нужен локальный IP и адрес вида https://192.168.2.1:8443/cgi-bin/pult без ?op=status.";
+      else if(!validToken(p.token))invalid="Ключ API: вставь только токен из 64 символов (0–9 и a–f).";
+      else if(p.cert.length()>2450||!p.cert.startsWith("-----BEGIN CERTIFICATE-----\n")||!p.cert.endsWith("\n-----END CERTIFICATE-----"))
+        invalid="Сертификат PEM: вставь весь блок BEGIN … END CERTIFICATE вместе с переносами строк.";
     }
+    if(invalid){web.send(400,"text/plain; charset=utf-8",invalid);return;}
     if(p.url.isEmpty()){p.token="";p.cert="";}else p.cert+="\n";
     unsigned i=0;while(i<nnet&&nets[i].ssid!=p.ssid)i++;
-    if(i==MAX_NETS){web.send(400,"text/plain","Limit: 6 profiles");return;}
+    if(i==MAX_NETS){web.send(400,"text/plain; charset=utf-8","Максимум 6 профилей. Удали ненужный или обнови существующий SSID.");return;}
     const unsigned before=nnet;Profile old=nets[i];
     if(i==nnet)++nnet;
     nets[i]=p;
-    if(!saveProfiles()){nnet=before;nets[i]=old;web.send(500,"text/plain","Flash write failed or profiles too large");return;}
+    if(!saveProfiles()){nnet=before;nets[i]=old;web.send(500,"text/plain; charset=utf-8","Не удалось записать профиль во флеш-память ESP32.");return;}
     uint32_t sec=strtoul(web.arg("e").c_str(),nullptr,10);
     if(sec>1700000000&&sec<2140000000){setClock(sec);prefs.putULong("epoch",sec);}
-    redirectPortal();
+    if(web.arg("f")=="1")web.send(204,"text/plain","");
+    else redirectPortal();
   });
   web.on("/delete",HTTP_POST,[]{
     if(!ap||web.hasHeader("Origin")&&web.header("Origin")!="http://192.168.4.1"){web.send(403,"text/plain","");return;}

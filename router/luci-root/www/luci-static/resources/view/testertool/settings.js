@@ -68,13 +68,26 @@ function confirm(title, message, action, fn) {
 }
 
 async function secretRequest(field, signal) {
-	const reply = await fetch(L.url('admin', 'services', 'TesterTool', 'secrets'), {
+	const runtime = window.L;
+	const token = runtime?.env?.token || runtime?.session?.getToken?.();
+	if (typeof token !== 'string' || !token)
+		throw new Error('Войдите в LuCI заново');
+	const page = new window.URL(window.location.href);
+	const path = page.pathname.replace(/\/+$/, '');
+	if (!path.endsWith('/admin/services/TesterTool'))
+		throw new Error('Откройте TesterTool из меню LuCI');
+	if (page.protocol !== 'https:')
+		throw new Error('Требуется HTTPS');
+	const reply = await window.fetch(path + '/secrets', {
 		method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error', signal,
-		body:new URLSearchParams({token:L.session.getToken(), field})
+		headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},
+		body:'token=' + encodeURIComponent(token) + '&field=' + encodeURIComponent(field)
 	});
-	if (!reply.ok) throw new Error('secret_unavailable');
-	const result = ok(await reply.json());
-	if (typeof result.value !== 'string') throw new Error('invalid_secret');
+	if (!reply.ok) throw new Error('HTTP ' + reply.status);
+	let result;
+	try { result = await reply.json(); } catch (_) { throw new Error('Неожиданный ответ LuCI'); }
+	if (!result || result.ok !== true || typeof result.value !== 'string')
+		throw new Error('Значение недоступно');
 	return result.value;
 }
 
@@ -208,8 +221,12 @@ return view.extend({
 					input.type = 'text';
 					input.value = value;
 					copy.disabled = false;
-				} catch (_) {
-					if (pending === request && !hidden()) input.placeholder = 'Недоступно';
+				} catch (error) {
+					if (pending === request && !hidden()) {
+						const reason = String(error?.message || '');
+						const known = /^(?:HTTP [1-5][0-9]{2}|Войдите в LuCI заново|Откройте TesterTool из меню LuCI|Требуется HTTPS|Неожиданный ответ LuCI|Значение недоступно)$/;
+						input.placeholder = known.test(reason) ? reason : 'Запрос не отправлен';
+					}
 				} finally {
 					if (pending === request) pending = null;
 				}

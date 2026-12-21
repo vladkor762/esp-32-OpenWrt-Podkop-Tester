@@ -23,26 +23,31 @@ const executable = source.replace(/^import .*\n/m, '')
 const fixtureKey = 'a'.repeat(64);
 const fixtureWifi = 'fake-wifi-secret';
 let reads = 0;
-const evaluate = new Function('readfile','popen','trim','type','match','length','sprintf',
-  executable);
+let http, ctx, print;
+const evaluate = new Function('readfile','popen','trim','type','match','length','sprintf','scope',
+  'const http = new Proxy({}, {get: (_, k) => scope.http()[k]});' +
+  'const ctx = new Proxy({}, {get: (_, k) => scope.ctx()[k]});' +
+  'const print = v => scope.print(v);' + executable);
 const { reveal } = evaluate(
   file => { reads++; assert.equal(file, '/etc/testertool/token'); return fixtureKey + '\n'; },
   cmd => { reads++; assert.equal(cmd, '/usr/sbin/testertoolctl secret-wifi'); return {read:() => fixtureWifi, close:() => 0}; },
-  x => x.trim(), x => typeof x, (x, p) => x.match(p), x => x.length, (_, x) => JSON.stringify(x)
+  x => x.trim(), x => typeof x, (x, p) => x.match(p), x => x.length, (_, x) => JSON.stringify(x),
+  { http: () => http, ctx: () => ctx, print: value => print(value) }
 );
 function request({https='on',method='POST',query='',cookie='session',user='root',write=true,csrf='csrf',field='api_key'} = {}) {
   const local = {HTTPS:https,REQUEST_METHOD:method,QUERY_STRING:query,HTTP_X_FORWARDED_PROTO:'https'};
   let status, body;
   const headers = {};
-  const h = {
+  http = {
     getenv: k => local[k], getcookie: k => {assert.equal(k,'sysauth_https'); return cookie;},
     formvalue: k => k === 'field' ? field : csrf,
     status: value => {status = value;}, header: (k,v) => {headers[k]=v;},
-    prepare_content: v => {headers['Content-Type']=v;},
-    write: value => {body = JSON.parse(value);}
+    prepare_content: v => {headers['Content-Type']=v;}
   };
-  reveal({http:h,ctx:{authuser:user,authsession:'session',authtoken:'csrf',
-    authacl:{'access-group':{'luci-app-testertool':write?['read','write']:['read']}}}});
+  ctx = {authuser:user,authsession:'session',authtoken:'csrf',
+    authacl:{'access-group':{'luci-app-testertool':write?['read','write']:['read']}}};
+  print = value => {body = JSON.parse(value);};
+  reveal();
   return {status,body,headers};
 }
 for (const opts of [{https:'off'},{method:'GET'},{query:'token=csrf'},{cookie:null},{cookie:'http-only-session'}, {user:'guest'},{write:false},{csrf:''}]) {

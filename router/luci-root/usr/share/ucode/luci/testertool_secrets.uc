@@ -1,15 +1,16 @@
 import { readfile, popen } from 'fs';
 
-function respond(http, code, reason, data) {
-	http.status(code, reason);
-	http.header('Cache-Control', 'no-store');
-	http.header('X-Content-Type-Options', 'nosniff');
-	http.prepare_content('application/json');
-	http.write(sprintf('%J', data));
+function respond(h, code, reason, data) {
+	h.status(code, reason);
+	h.header('Cache-Control', 'no-store');
+	h.header('X-Content-Type-Options', 'nosniff');
+	h.prepare_content('application/json');
+	print(sprintf('%.J', data));
 }
 
-function reveal(env) {
-	const h = env.http, c = env.ctx;
+// LuCI passes runtime.env as the ucode call() scope, not as an argument.
+function reveal() {
+	const h = http, c = ctx;
 	const grant = c.authacl?.['access-group']?.['luci-app-testertool'];
 	// Use uhttpd's real transport state, not headers sent by the client.
 	let denial;

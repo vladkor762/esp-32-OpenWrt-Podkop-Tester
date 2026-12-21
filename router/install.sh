@@ -89,7 +89,25 @@ for f in $files; do
   cp "luci-root$f" "$f"
   case "$f" in /usr/libexec/rpcd/*) chmod 0755 "$f";; *) chmod 0644 "$f";; esac
 done
-ucode -e 'const handler = require("luci.testertool_secrets"); if (type(handler.reveal) != "function") exit(1);'   || tt_fail 'Could not load the native LuCI module; the unfinished installation will be removed.'
+# Exercise the actual LuCI function-action calling convention without reading credentials.
+ucode -e '
+  const handler = require("luci.testertool_secrets");
+  let status;
+  const http = {
+    getenv: k => ({ HTTPS: "on", REQUEST_METHOD: "POST" })[k],
+    getcookie: k => (k == "sysauth_https") ? "test-session" : null,
+    formvalue: k => (k == "token") ? "test-token" : "test-invalid-field",
+    status: n => { status = n; },
+    header: () => {},
+    prepare_content: () => {}
+  };
+  const ctx = {
+    authuser: "root", authsession: "test-session", authtoken: "test-token",
+    authacl: { "access-group": { "luci-app-testertool": ["read", "write"] } }
+  };
+  const body = render(() => call(handler.reveal, handler, proto({ http, ctx }, global)));
+  assert(status == 400 && json(body).error == "invalid_field");
+' || tt_fail 'Could not run the native LuCI module; the unfinished installation will be removed.'
 "$tt_service" enable
 tt_restart_rpc || tt_fail 'Could not reload rpcd.'
 success=1

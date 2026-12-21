@@ -14,7 +14,7 @@
 
 constexpr int A=0,B=1,ENTER=3,BACK=4,CLK=6,MOSI_PIN=7,CS=10,RST=5,DC=20;
 constexpr unsigned MAX_NETS=6, MAX_NODES=32;
-constexpr int PER_STEP=2; // If one menu step appears per half-detent, change to 4.
+constexpr int PER_STEP=4; // One V635A detent produces four quadrature transitions.
 constexpr int GRAY=0x6B4D, BG=0x0841, BORDER=0x32B7;
 Adafruit_ST7735 screen(&SPI,CS,DC,RST);
 Preferences prefs;

@@ -38,6 +38,7 @@ function button(label, fn, cls) {
 }
 function row(children) { return E('div', {class:'tt-row'}, children); }
 function hint(text) { return E('p', {class:'tt-hint'}, text); }
+const signInHelp = 'Откройте LuCI по HTTPS в окне InPrivate и войдите под root. Переход с HTTP на HTTPS без нового входа не создаёт защищённую сессию.';
 function card(title, children, wide) {
 	return E('section', {class:'cbi-section tt-card' + (wide ? ' tt-wide' : '')}, [E('h3', {}, title), ...children]);
 }
@@ -87,7 +88,7 @@ async function secretRequest(field, signal) {
 		let message = 'HTTP ' + reply.status;
 		if (reply.status === 403) {
 			if (reply.headers.get('x-luci-login-required'))
-				message = 'Войдите в LuCI заново';
+				message = 'Нужен новый вход по HTTPS';
 			else if (reply.headers.get('content-type')?.includes('application/json')) {
 				const labels = {
 					https_required:'LuCI не распознала HTTPS',
@@ -104,7 +105,7 @@ async function secretRequest(field, signal) {
 			} else if (reply.headers.get('content-type')?.includes('text/html')) {
 				try {
 					const html = await reply.text();
-					if (/csrf|invalid token|токен безопасности/i.test(html))
+					if (/csrf|invalid token|form token mismatch|submitted security token|security token is invalid|несоответствие маркеров формы|маркер безопасности недействителен|токен безопасности|защитн(?:ый|ого) токен/i.test(html))
 						message = 'LuCI отклонила CSRF-токен';
 				} catch (_) {}
 			}
@@ -253,6 +254,7 @@ return view.extend({
 						const reason = String(error?.message || '');
 						const known = /^(?:HTTP [1-5][0-9]{2}|Войдите в LuCI заново|Откройте TesterTool из меню LuCI|Требуется HTTPS|Неожиданный ответ LuCI|Значение недоступно|LuCI не распознала HTTPS|Неверный формат запроса|Требуется вход под root|Нужен новый вход по HTTPS|Нет права на просмотр|Сессия не прошла проверку CSRF|LuCI отклонила CSRF-токен)$/;
 						input.placeholder = known.test(reason) ? reason : 'Запрос не отправлен';
+						if (/вход по HTTPS|войдите в LuCI заново|CSRF/i.test(reason)) tell(signInHelp);
 					}
 				} finally {
 					if (pending === request) pending = null;
@@ -294,7 +296,7 @@ return view.extend({
 			'Ключ и пароль доступны только через защищённую страницу или по SSH: ',
 			E('code', {}, 'testertoolctl show')
 		]));
-		else setup.push(hint('Настройка видимости сохраняется только в этом браузере.'));
+		else setup.push(hint('Настройка видимости сохраняется только в этом браузере.'), hint(signInHelp));
 
 		host.appendChild(E('div', {class:'tt-grid'}, [
 			card('Сервис', [serviceActions]),

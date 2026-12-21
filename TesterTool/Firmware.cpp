@@ -161,7 +161,10 @@ void networkWorker(void*){
     client.setCACert(workJob.cert);
     client.setHandshakeTimeout(5);
     http.setConnectTimeout(3500);
-    http.setTimeout(workJob.post?26000:8500);
+    // The active probe reads inventory twice; each local backend call can take up to 6 s.
+    const bool activeProbe=strcmp(workJob.op,"op=active")==0;
+    const bool serverProbe=strncmp(workJob.op,"op=delay&id=",12)==0;
+    http.setTimeout(workJob.post?26000:activeProbe?22000:serverProbe?15000:8500);
     String url=String(workJob.url)+"?"+workJob.op;
     if(http.begin(client,url)){
       http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
@@ -202,8 +205,9 @@ String h(const String& s){
   return out;
 }
 bool validUrl(const String& url){
-  if(!url.startsWith("https://")||url.length()>150||!url.endsWith("/cgi-bin/testertool"))return false;
-  int p=url.indexOf('/',8);if(p<0)return false;
+  if(!url.startsWith("https://")||url.length()>150)return false;
+  int p=url.indexOf('/',8);
+  if(p<0||url.substring(p)!="/cgi-bin/testertool")return false;
   String host=url.substring(8,p);int colon=host.indexOf(':');
   if(colon<0||host.substring(colon)!=":8443")return false;
   IPAddress ip;if(!ip.fromString(host.substring(0,colon).c_str()))return false;
@@ -780,6 +784,7 @@ void loop(){
   if(repaint&&now-lastPaint>=70){lastPaint=now;draw();}
   delay(2);
 }
+
 
 
 

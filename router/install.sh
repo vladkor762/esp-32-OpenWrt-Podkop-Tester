@@ -12,7 +12,7 @@ wan=${2:-wan}; net=${3:-lan}
 tt_private_ip "$ip" && tt_name "$wan" && tt_name "$net" || tt_fail 'Invalid LAN IPv4 or logical network.'
 [ -x /etc/init.d/podkop ] || tt_fail 'Podkop service not found. Install/configure Podkop first.'
 [ -d /usr/share/luci/menu.d ] && [ -x /etc/init.d/rpcd ] || tt_fail 'LuCI and rpcd are required.'
-for tool in uhttpd ubus uci nft ping ip; do
+for tool in uhttpd ubus uci ucode nft ping ip; do
   command -v "$tool" >/dev/null || tt_fail "OpenWrt prerequisite missing: $tool."
 done
 need=
@@ -89,6 +89,7 @@ for f in $files; do
   cp "luci-root$f" "$f"
   case "$f" in /usr/libexec/rpcd/*) chmod 0755 "$f";; *) chmod 0644 "$f";; esac
 done
+ucode -e 'const handler = require("luci.testertool_secrets"); if (type(handler.reveal) != "function") exit(1);'   || tt_fail 'Could not load the native LuCI module; the unfinished installation will be removed.'
 "$tt_service" enable
 tt_restart_rpc || tt_fail 'Could not reload rpcd.'
 success=1

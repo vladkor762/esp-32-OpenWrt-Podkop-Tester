@@ -101,6 +101,7 @@ END
 [ "${PROBE_FAIL:-0}" = 0 ] || exit 22
 echo '{"ok":true}'""",
             "uhttpd": "exit 0",
+            "ucode": '[ "${UCODE_FAIL:-0}" = 0 ]',
             "nft": "exit 0",
             "ping": "exit 0",
             "ip": "exit 0",
@@ -180,7 +181,7 @@ echo '{"ok":true}'""",
                 self.assert_clean()
 
     def test_install_failure_rolls_back(self):
-        for env in ({"PROBE_FAIL": "1"}, {"RPC_FAIL": "1"}):
+        for env in ({"PROBE_FAIL": "1"}, {"RPC_FAIL": "1"}, {"UCODE_FAIL": "1"}):
             with self.subTest(env=env):
                 self.assertNotEqual(self.install(**env).returncode, 0)
                 self.assert_clean()
@@ -212,6 +213,11 @@ echo '{"ok":true}'""",
         self.assertEqual(self.run_script("uninstall.sh").returncode, 0)
         self.assert_clean()
         self.assertTrue((self.root / "etc/init.d/podkop").exists())
+        self.assertEqual(self.run_script("uninstall.sh").returncode, 0)
+        installed_again = self.install()
+        self.assertEqual(installed_again.returncode, 0, installed_again.stderr)
+        self.assertEqual((cfg / "network").read_text().strip(), "lan")
+        self.assertNotEqual((cfg / "token").read_text(), token)
 
 
 if __name__ == "__main__":

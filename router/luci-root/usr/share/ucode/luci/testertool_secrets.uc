@@ -11,13 +11,22 @@ function respond(http, code, reason, data) {
 export function reveal(env) {
 	const h = env.http, c = env.ctx;
 	const grant = c.authacl?.['access-group']?.['luci-app-testertool'];
-	// uhttpd supplies HTTPS from the actual TLS connection, not a request header.
-	if (h.getenv('HTTPS') != 'on' || h.getenv('REQUEST_METHOD') != 'POST' ||
-	    length(h.getenv('QUERY_STRING') ?? '') ||
-	    c.authuser != 'root' || !c.authsession ||
-	    c.authsession != h.getcookie('sysauth_https') || !grant || !('write' in grant) ||
-	    !c.authtoken || h.formvalue('token') != c.authtoken) {
-		respond(h, 403, 'Forbidden', { ok: false, error: 'forbidden' });
+	// Use uhttpd's real transport state, not headers sent by the client.
+	let denial;
+	if (h.getenv('HTTPS') != 'on')
+		denial = 'https_required';
+	else if (h.getenv('REQUEST_METHOD') != 'POST' || length(h.getenv('QUERY_STRING') ?? ''))
+		denial = 'wrong_request';
+	else if (c.authuser != 'root')
+		denial = 'root_required';
+	else if (!c.authsession || c.authsession != h.getcookie('sysauth_https'))
+		denial = 'https_session_required';
+	else if (!grant || !('write' in grant))
+		denial = 'write_acl_required';
+	else if (!c.authtoken || h.formvalue('token') != c.authtoken)
+		denial = 'csrf_required';
+	if (denial) {
+		respond(h, 403, 'Forbidden', { ok: false, error: denial });
 		return;
 	}
 	const field = h.formvalue('field');

@@ -80,10 +80,37 @@ async function secretRequest(field, signal) {
 		throw new Error('Требуется HTTPS');
 	const reply = await window.fetch(path + '/secrets', {
 		method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error', signal,
-		headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},
+		headers:{'Content-Type':'application/x-www-form-urlencoded'},
 		body:'token=' + encodeURIComponent(token) + '&field=' + encodeURIComponent(field)
 	});
-	if (!reply.ok) throw new Error('HTTP ' + reply.status);
+	if (!reply.ok) {
+		let message = 'HTTP ' + reply.status;
+		if (reply.status === 403) {
+			if (reply.headers.get('x-luci-login-required'))
+				message = 'Войдите в LuCI заново';
+			else if (reply.headers.get('content-type')?.includes('application/json')) {
+				const labels = {
+					https_required:'LuCI не распознала HTTPS',
+					wrong_request:'Неверный формат запроса',
+					root_required:'Требуется вход под root',
+					https_session_required:'Нужен новый вход по HTTPS',
+					write_acl_required:'Нет права на просмотр',
+					csrf_required:'Сессия не прошла проверку CSRF'
+				};
+				try {
+					const reason = (await reply.json())?.error;
+					if (Object.hasOwn(labels, reason)) message = labels[reason];
+				} catch (_) {}
+			} else if (reply.headers.get('content-type')?.includes('text/html')) {
+				try {
+					const html = await reply.text();
+					if (/csrf|invalid token|токен безопасности/i.test(html))
+						message = 'LuCI отклонила CSRF-токен';
+				} catch (_) {}
+			}
+		}
+		throw new Error(message);
+	}
 	let result;
 	try { result = await reply.json(); } catch (_) { throw new Error('Неожиданный ответ LuCI'); }
 	if (!result || result.ok !== true || typeof result.value !== 'string')
@@ -224,7 +251,7 @@ return view.extend({
 				} catch (error) {
 					if (pending === request && !hidden()) {
 						const reason = String(error?.message || '');
-						const known = /^(?:HTTP [1-5][0-9]{2}|Войдите в LuCI заново|Откройте TesterTool из меню LuCI|Требуется HTTPS|Неожиданный ответ LuCI|Значение недоступно)$/;
+						const known = /^(?:HTTP [1-5][0-9]{2}|Войдите в LuCI заново|Откройте TesterTool из меню LuCI|Требуется HTTPS|Неожиданный ответ LuCI|Значение недоступно|LuCI не распознала HTTPS|Неверный формат запроса|Требуется вход под root|Нужен новый вход по HTTPS|Нет права на просмотр|Сессия не прошла проверку CSRF|LuCI отклонила CSRF-токен)$/;
 						input.placeholder = known.test(reason) ? reason : 'Запрос не отправлен';
 					}
 				} finally {

@@ -629,7 +629,7 @@ void renderFrame(uint32_t frameTime){
       uiCenter(28,"Подключение к сети");uiCenter(70,"Назад 3 сек:",MUTED_TEXT);
       uiCenter(86,"настройка Wi-Fi",MUTED_TEXT);
     }else{
-      uiCenter(16,"OpenWrt",UI_BLUE,2,true);uiCenter(47,"tester");
+      uiCenter(16,"OpenWrt",UI_BLUE,2,true);uiCenter(47,"tester",ST77XX_WHITE,1,true);
       screen.fillRoundRect(10,76,140,31,4,PANEL_BG);
       screen.drawRoundRect(10,76,140,31,4,BORDER);
       screen.fillRect(20,90,4,4,UI_GREEN);

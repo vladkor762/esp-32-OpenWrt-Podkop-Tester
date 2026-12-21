@@ -48,7 +48,7 @@ struct Display{
 } screen;
 std::vector<String> visible,sent;
 void txt(int x,int y,const String& s,int=0,int scale=1,int maxw=150,bool smooth=false){
-  assert(smooth==(s=="OpenWrt"));
+  assert(smooth==(s=="OpenWrt"||s=="tester"));
   assert(x>=0&&y>=0&&x<160&&y+14*scale<=128&&maxw>0);
   visible.push_back(s);
 }

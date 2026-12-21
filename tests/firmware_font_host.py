@@ -53,7 +53,7 @@ int main(){
  for(int y=32;y<46;y++)for(int x=0;x<7;x++){
    auto c=tft.at(x,y); if(c==BG)++bg;else if(c==WHITE)++white;else ++partial;
  }
- assert(bg>0&&partial>0&&white>0);
+ assert(bg>0&&partial==0&&white>0);
  screen.present();assert(tft.calls==3);
  screen.beginBand(48);
  drawGlyph(158,47,159,WHITE,2);

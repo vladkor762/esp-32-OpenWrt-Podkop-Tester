@@ -14,7 +14,7 @@ struct=r'''
 #include <cstdint>
 #include <string>
 #include <vector>
-using std::max;
+using std::max; using std::min;
 struct String:std::string{
   using std::string::string;
   String(const std::string& s):std::string(s){}
@@ -47,7 +47,8 @@ struct Display{
   void drawFastVLine(int x,int y,int h,int c){fillRect(x,y,1,h,c);}
 } screen;
 std::vector<String> visible,sent;
-void txt(int x,int y,const String& s,int=0,int scale=1,int maxw=150){
+void txt(int x,int y,const String& s,int=0,int scale=1,int maxw=150,bool smooth=false){
+  assert(smooth==(s=="OpenWrt"));
   assert(x>=0&&y>=0&&x<160&&y+14*scale<=128&&maxw>0);
   visible.push_back(s);
 }
@@ -83,6 +84,9 @@ int main(){
   cursor=2;selectItem();assert(page==REMOTE_LOG&&shownLog=="op=routerlog");backPage();
   assert(page==LOG_MENU&&cursor==2&&pendingLog.empty());
   backPage();assert(page==MENU&&cursor==4);
+  backPage();assert(page==HOME);
+  moveCursor(-1);assert(page==HOME);
+  moveCursor(1);assert(page==MENU&&cursor==0);
   cursor=0;selectItem();assert(page==DIAG);
   selectItem();assert(page==TEST&&diagIndex==0);
   busy=false;background(0);assert(sent.back()=="op=status");

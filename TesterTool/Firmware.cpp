@@ -539,18 +539,20 @@ int glyphCount(const String& s){
   while(*cur){glyphIndex(cur);++count;}
   return count;
 }
-void drawGlyph(int x,int y,uint8_t idx,uint16_t color,int scale){
+void drawGlyph(int x,int y,uint8_t idx,uint16_t color,int scale,bool smooth=false){
   for(int row=0;row<UI_FONT_HEIGHT;row++){
     const int y0=y+row*scale;
     if(!screen.intersectsBand(y0,scale))continue;
     uint16_t levels=pgm_read_word(&testerToolFont[idx][row]);
     for(int col=0;levels;col++,levels>>=2){
       const unsigned alpha=levels&3;
-      if(alpha)screen.blendRect(x+col*scale,y0,scale,color,alpha);
+      if(smooth){
+        if(alpha)screen.blendRect(x+col*scale,y0,scale,color,alpha);
+      }else if(alpha>=2)screen.fillRect(x+col*scale,y0,scale,scale,color);
     }
   }
 }
-void txt(int x,int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1,int maxw=150){
+void txt(int x,int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1,int maxw=150,bool smooth=false){
   const auto* p=reinterpret_cast<const unsigned char*>(s.c_str());
   int room=min(maxw,int(screen.width())-x);
   int total=0;
@@ -561,10 +563,10 @@ void txt(int x,int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1,int
   while(*p){
     const auto idx=glyphIndex(p); const int w=UI_FONT_ADVANCE*scale;
     if(w>room)break;
-    drawGlyph(x,y,idx,color,scale);x+=w;room-=w;
+    drawGlyph(x,y,idx,color,scale,smooth);x+=w;room-=w;
   }
   if(clipped&&room>=0)
-    for(int j=0;j<3;j++){drawGlyph(x,y,'.'-32,color,scale);x+=UI_FONT_ADVANCE*scale;}
+    for(int j=0;j<3;j++){drawGlyph(x,y,'.'-32,color,scale,smooth);x+=UI_FONT_ADVANCE*scale;}
 }
 void drawSetup(){
   txt(8,4,"Настройка Wi-Fi",ST77XX_CYAN);
@@ -590,9 +592,9 @@ const char* title(){
     case LOG_MENU:return "Журнал";default:return "";
   }
 }
-void uiCenter(int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1){
+void uiCenter(int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1,bool smooth=false){
   const int w=glyphCount(s)*UI_FONT_ADVANCE*scale;
-  txt(max(8,(160-w)/2),y,s,color,scale,144);
+  txt(max(8,(160-w)/2),y,s,color,scale,144,smooth);
 }
 void uiRight(int y,const String& s,uint16_t color=MUTED_TEXT,int edge=151){
   txt(max(7,edge-glyphCount(s)*UI_FONT_ADVANCE),y,s,color);
@@ -627,7 +629,7 @@ void renderFrame(uint32_t frameTime){
       uiCenter(28,"Подключение к сети");uiCenter(70,"Назад 3 сек:",MUTED_TEXT);
       uiCenter(86,"настройка Wi-Fi",MUTED_TEXT);
     }else{
-      uiCenter(16,"OpenWrt",UI_BLUE,2);uiCenter(47,"tester");
+      uiCenter(16,"OpenWrt",UI_BLUE,2,true);uiCenter(47,"tester");
       screen.fillRoundRect(10,76,140,31,4,PANEL_BG);
       screen.drawRoundRect(10,76,140,31,4,BORDER);
       screen.fillRect(20,90,4,4,UI_GREEN);
@@ -799,6 +801,16 @@ void backPage(){
   else if(page==LOCAL_LOG||page==REMOTE_LOG)freshPage(LOG_MENU,journalCursor);
   else if(page!=HOME)freshPage(MENU,menuCursor);
 }
+void moveCursor(int step){
+  if(!step||ap||!wasWifi)return;
+  if(page==HOME){
+    // Fresh entry from HOME is distinct from returning from a submenu.
+    if(step>0)freshPage(MENU,0);
+  }else if(page!=SIGNAL){
+    const int next=max(0,min(cursor+step,int(countItems())-1));
+    if(next!=cursor){cursor=next;repaint=true;}
+  }
+}
 void setup(){
   pinMode(A,INPUT_PULLUP);pinMode(B,INPUT_PULLUP);
   enter.begin();back.begin();prevAB=(digitalRead(A)<<1)|digitalRead(B);
@@ -830,10 +842,7 @@ void loop(){
   int32_t raw;
   portENTER_CRITICAL(&mux);raw=turns;turns=0;portEXIT_CRITICAL(&mux);
   encoderRemainder+=raw;int step=encoderRemainder/PER_STEP;encoderRemainder%=PER_STEP;
-  if(step&&!ap&&wasWifi){
-    if(page==HOME){if(step>0)freshPage(MENU,menuCursor);}
-    else if(page!=SIGNAL){const int next=constrain(cursor+step,0,int(countItems())-1);if(next!=cursor){cursor=next;repaint=true;}}
-  }
+  moveCursor(step);
   if(cursor>=int(countItems()))cursor=int(countItems())-1;
   if(repaint&&now-lastPaint>=70){lastPaint=now;draw();}
   delay(2);

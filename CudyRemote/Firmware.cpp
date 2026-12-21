@@ -105,6 +105,8 @@ String reasons[5], active, banner, pendingCommand;
 struct Node {String name;int ms=-2;uint32_t measuredAt=0;};
 Node nodes[MAX_NODES]; unsigned nnodes=0;
 bool podkop=false, box=false, autostart=false, ready=false, busy=false;
+String pendingLog, shownLog;
+bool logLoading=false, wantNodes=false, wantBatch=false;
 
 
 // One background task owns HTTP/TLS. It never writes UI state.
@@ -239,6 +241,7 @@ bool closePortal=false;
 void startAP(){
   if(ap)return;
   ++generation; batch=diagIndex=-1;nextNet=0;net=-1;ready=false;
+  pendingLog=shownLog="";logLoading=wantNodes=wantBatch=false;
   char pw[16];snprintf(pw,sizeof(pw),"C%08lX",(unsigned long)esp_random());apPass=pw;
   WiFi.disconnect(false,false);WiFi.mode(WIFI_AP);
   if(!WiFi.softAP("Cudy-Setup",apPass.c_str(),1,0,1)){WiFi.mode(WIFI_STA);banner="Ошибка точки Wi-Fi";repaint=true;return;}
@@ -273,6 +276,7 @@ void maintainWifi(uint32_t now){
     }else{
       note("Wi-Fi потерян");++generation;ready=health=false;
       batch=diagIndex=-1;nnodes=0;active="";
+      pendingLog=shownLog="";logLoading=wantNodes=wantBatch=false;
       if(page!=LOCAL_LOG)page=HOME;cursor=0;
     }
   }
@@ -336,7 +340,11 @@ void webSetup(){
   });
   const char* headers[]={"Origin"};web.collectHeaders(headers,1);
 }
-void freshPage(Panel p){page=p;cursor=0;encoderRemainder=0;repaint=true;}
+void freshPage(Panel p){
+  if(p!=REMOTE_LOG){pendingLog=shownLog="";logLoading=false;}
+  if(p!=SERVERS){wantNodes=wantBatch=false;}
+  page=p;cursor=0;encoderRemainder=0;repaint=true;
+}
 void setState(JsonDocument& d){
   bool a=d["podkop"]|false, s=d["box"]|false, e=d["enabled"]|false;
   if(ready&&a!=podkop)note(a?"Подкоп запущен":"Подкоп остановлен");
@@ -371,6 +379,23 @@ void parseNodes(JsonDocument& d){
     for(unsigned i=0;i<count;i++)if(prior[i].name==n.name){n.ms=prior[i].ms;n.measuredAt=prior[i].measuredAt;break;}
   }
 }
+String apiFailure(int code,JsonDocument& d,bool invalidJson){
+  if(code==401)return "Проверьте ключ";
+  if(code<=0)return "Нет связи с API";
+  if(invalidJson)return "Некорректный ответ";
+  const String error=d["error"]|"";
+  if(error=="clash_unavailable")return "Нет API sing-box";
+  if(error=="no_active_node")return "Нет активного сервера";
+  if(error=="active_changed")return "Сервер сменился";
+  if(error=="unknown_node")return "Сервер исчез из списка";
+  if(error=="unknown_operation")return "Обновите API роутера";
+  return code==200?String("Ошибка ответа API"):String("Ошибка HTTP ")+String(code);
+}
+void startBatch(){
+  if(!nnodes){banner="Нет серверов";return;}
+  for(unsigned i=0;i<nnodes;i++){nodes[i].ms=-2;nodes[i].measuredAt=0;}
+  banner="";batch=0;
+}
 void acceptReply(){
   if(xQueueReceive(replyQ,&incoming,0)!=pdTRUE)return;
   busy=false;
@@ -379,7 +404,7 @@ void acceptReply(){
   auto err=deserializeJson(d,incoming.body);
   bool ok=incoming.code==200&&!err&&(d["ok"]|false);
   String op=incoming.op;
-  String why=incoming.code==401?"Проверьте ключ":incoming.code<=0?"Нет связи с API":"Проверка недоступна";
+  String why=ok?String():apiFailure(incoming.code,d,bool(err));
   if(op=="op=status"){
     if(ok){
       setState(d);
@@ -397,16 +422,31 @@ void acceptReply(){
     if(ok&&ms>0)stepDone(true,String(d["name"]|"")+" "+String(ms)+" мс");
     else stepDone(false,ok?"Сервер не ответил":why);
   }else if(op=="op=nodes"){
-    if(ok)parseNodes(d); else if(page==SERVERS)banner=why;
+    if(ok&&batch<0)parseNodes(d);
+    if(page==SERVERS){
+      wantNodes=false;
+      if(ok){banner="";if(wantBatch&&batch<0)startBatch();}
+      else banner=why;
+      wantBatch=false;
+    }
   }else if(op.startsWith("op=delay")&&batch>=0&&batch<int(nnodes)){
-    nodes[batch].ms=ok?(d["ms"]|-1):-2;nodes[batch].measuredAt=millis();
-    if(++batch>=int(nnodes)){
-      batch=-1;note("Проверка серверов завершена");
-      request("op=nodes");
+    if(!ok){
+      batch=-1;
+      if(page==SERVERS)banner=why;
+      note("Проверка: "+why);
+    }else{
+      nodes[batch].ms=d["ms"]|-1;nodes[batch].measuredAt=millis();
+      if(++batch>=int(nnodes)){
+        batch=-1;note("Проверка серверов завершена");
+        if(page==SERVERS)wantNodes=true;
+      }
     }
   }else if(op=="op=routerlog"||op=="op=proxylog"){
-    nlines=0;if(ok)for(JsonVariant a:d["lines"].as<JsonArray>()){if(nlines>=16)break;routerLines[nlines++]=String(a.as<const char*>());}
-    else banner=why;
+    if(page==REMOTE_LOG&&shownLog==op&&pendingLog.isEmpty()){
+      logLoading=false;
+      nlines=0;if(ok)for(JsonVariant a:d["lines"].as<JsonArray>()){if(nlines>=16)break;routerLines[nlines++]=String(a.as<const char*>());}
+      else banner=why;
+    }
   }else{
     if(ok){
       setState(d);
@@ -426,6 +466,15 @@ void background(uint32_t now){
   if(diagIndex==2){stepDone(podkop,podkop?"Запущен":"Не запущен");return;}
   if(diagIndex==3){stepDone(box,box?"Запущен":"Не запущен");return;}
   if(diagIndex==4){if(!request("op=active"))stepDone(false,"Нет профиля API");return;}
+  if(page==REMOTE_LOG&&!pendingLog.isEmpty()){
+    if(!request(pendingLog)){logLoading=false;banner="Нет профиля API";}
+    pendingLog="";repaint=true;return;
+  }
+  if(page==SERVERS&&wantNodes&&batch<0){
+    wantNodes=false;
+    if(!request("op=nodes")){wantBatch=false;banner="Нет профиля API";repaint=true;}
+    return;
+  }
   if(batch>=0){if(!request("op=delay&id="+nodes[batch].name))batch=-1;return;}
   
   if(now-lastStatus>25000){lastStatus=now;if(request("op=status"))return;}
@@ -563,7 +612,7 @@ void renderFrame(uint32_t frameTime){
         break;}
       case LOG_MENU:{const char* l[]={"События пульта","Журнал Подкопа","Журнал роутера"};label=l[i];break;}
       case LOCAL_LOG:label=nnotes?notices[i]:"Пока пусто";break;
-      case REMOTE_LOG:label=nlines?routerLines[nlines-1-i]:busy?"Загрузка...":"Нет записей";break;
+      case REMOTE_LOG:label=nlines?routerLines[nlines-1-i]:logLoading?"Загрузка...":banner.isEmpty()?"Нет записей":"Нет данных";break;
       default: break;
     }
     row(y,int(i)==cursor,label,c);
@@ -587,7 +636,7 @@ void selectItem(){
       banner="";
       if(cursor==0)freshPage(DIAG);
       else if(cursor==1){freshPage(CONTROL);request("op=status");}
-      else if(cursor==2){freshPage(SERVERS);if(!request("op=nodes"))banner=busy?"Занято. Нажмите Enter":"Нет профиля API";}
+      else if(cursor==2){freshPage(SERVERS);wantNodes=batch<0;}
       else if(cursor==3)freshPage(SIGNAL);
       else freshPage(LOG_MENU);
       break;
@@ -605,13 +654,20 @@ void selectItem(){
       }
       freshPage(CONTROL);break;
     case SERVERS:
-      if(cursor==int(nnodes)&&!busy&&batch<0&&nnodes){for(unsigned i=0;i<nnodes;i++)nodes[i].ms=-2;batch=0;}
-      else if(nnodes==0&&!busy)request("op=nodes");
+      if(cursor==int(nnodes)&&batch<0){
+        banner="";
+        wantBatch=true;
+        wantNodes=true;
+      }
       break;
     case LOG_MENU:
       if(cursor==0)freshPage(LOCAL_LOG);
-      else if(busy){banner="Повторите позже";}
-      else {String op=cursor==1?"op=proxylog":"op=routerlog";nlines=0;freshPage(REMOTE_LOG);if(!request(op)&&!busy)banner="Нет профиля API";}
+      else {
+        const String op=cursor==1?"op=proxylog":"op=routerlog";
+        nlines=0;banner="";freshPage(REMOTE_LOG);
+        shownLog=op;
+        pendingLog=shownLog;logLoading=true;
+      }
       break;
     default:break;
   }

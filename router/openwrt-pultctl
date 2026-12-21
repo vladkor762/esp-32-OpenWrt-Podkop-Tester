@@ -1,0 +1,59 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+. /usr/libexec/openwrt-pult-common.sh
+[ "$(id -u)" = 0 ] || pult_fail 'Root required.'
+mkdir /var/lock/openwrt-pult.lock 2>/dev/null || pult_fail 'TesterTool is busy.'
+tmp= backup= changed=0
+cleanup(){
+  local rc=$?
+  trap - EXIT
+  if [ "$changed" = 1 ]; then
+    "$pult_service" stop >/dev/null 2>&1 || :
+    if [ -d "$backup" ]; then
+      rm -rf "$pult_cfg"
+      mv "$backup" "$pult_cfg"
+    fi
+    "$pult_service" start >/dev/null 2>&1 || :
+  fi
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  rmdir /var/lock/openwrt-pult.lock 2>/dev/null || :
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+case "${1:-}" in
+  rotate)
+    [ "$#" = 1 ] && [ -f "$pult_cfg/token" ] || pult_fail 'Invalid operation.'
+    tmp=$(mktemp "$pult_cfg/.token.XXXXXX")
+    openssl rand -hex 32 > "$tmp"
+    mv -f "$tmp" "$pult_cfg/token"
+    ;;
+  network)
+    [ "$#" = 2 ] || pult_fail 'Invalid network.'
+    net="$2"
+    IFS= read -r wan < "$pult_cfg/wan"
+    pair=$(pult_network "$net" "" "$wan") || pult_fail 'Select an active, static private LAN.'
+    set -- $pair; ip="$1"; prefix="$2"
+    IFS= read -r oldip < "$pult_cfg/ip"; IFS= read -r oldnet < "$pult_cfg/network"
+    IFS= read -r oldsubnet < "$pult_cfg/source_subnet"
+    [ "$oldip/$prefix" != "$oldsubnet" ] || [ "$oldip" != "$ip" ] || [ "$oldnet" != "$net" ] || exit 0
+    tmp=$(mktemp -d /etc/.pult-network.XXXXXX)
+    cp -a "$pult_cfg" "$tmp/new"
+    backup="$tmp/old"
+    printf '%s\n' "$ip" > "$tmp/new/ip"
+    printf '%s\n' "$net" > "$tmp/new/network"
+    printf '%s/%s\n' "$ip" "$prefix" > "$tmp/new/source_subnet"
+    [ "$oldip" = "$ip" ] || pult_cert "$tmp/new" "$ip"
+    "$pult_service" stop
+    changed=1
+    mv "$pult_cfg" "$backup"
+    mv "$tmp/new" "$pult_cfg"
+    "$pult_service" start
+    pult_probe "$pult_cfg" "$ip" || pult_fail 'HTTPS check failed; the previous network will be restored.'
+    changed=0
+    ;;
+  *) pult_fail 'Usage: openwrt-pultctl rotate | network NAME';;
+esac

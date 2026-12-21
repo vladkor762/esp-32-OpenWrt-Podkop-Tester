@@ -7,9 +7,6 @@ cfg=/etc/cudy-remote
 init=/etc/init.d/podkop
 probe=https://www.gstatic.com/generate_204
 IFS= read -r lan_ip < "$cfg/ip"
-clash_ip=$(uci -q get podkop.settings.service_listen_address 2>/dev/null) || clash_ip=
-case "$clash_ip" in ''|*[!0-9.]*) clash_ip=$lan_ip;; esac
-api="http://$clash_ip:9090"
 tab=PodkopTable
 reply() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' "$1" "$2"; exit; }
 fail() { reply "$1" "{\"ok\":false,\"error\":\"$2\"}"; }
@@ -17,6 +14,24 @@ ok() { reply '200 OK' "$1"; }
 [ -r "$cfg/token" ] || fail '503 Service Unavailable' not_configured
 IFS= read -r token < "$cfg/token"
 [ "${#token}" -eq 64 ] && [ "${HTTP_AUTHORIZATION:-}" = "Bearer $token" ] || fail '401 Unauthorized' unauthorized
+if [ -e "$cfg/source_subnet" ] || [ -L "$cfg/source_subnet" ]; then
+  subnet=
+  IFS= read -r subnet < "$cfg/source_subnet" || fail '403 Forbidden' source_denied
+  awk -v cidr="$subnet" -v src="${REMOTE_ADDR:-}" '
+    function ipv4(s, a,i,n) {
+      if(split(s,a,"[.]")!=4) return -1
+      for(i=1;i<=4;i++) {
+        if(a[i]!~/^(0|[1-9][0-9]*)$/||length(a[i])>3||a[i]+0>255) return -1
+        n=n*256+a[i]
+      }
+      return n
+    }
+    BEGIN {
+      if(split(cidr,c,"/")!=2||length(c[2])>2||c[2]!~/^[1-9][0-9]*$/||c[2]+0>32) exit 1
+      a=ipv4(c[1]); b=ipv4(src); span=2^(32-c[2])
+      exit (a<0||b<0||int(a/span)!=int(b/span))
+    }' </dev/null || fail '403 Forbidden' source_denied
+fi
 wan=wan
 [ ! -r "$cfg/wan" ] || IFS= read -r wan < "$cfg/wan"
 case "$wan" in ''|*[!a-zA-Z0-9_-]*) fail '503 Service Unavailable' bad_wan_name;; esac
@@ -25,19 +40,70 @@ box_up() { pidof sing-box >/dev/null 2>&1 || pidof podkop-engine >/dev/null 2>&1
 enabled() { "$init" enabled >/dev/null 2>&1; }
 b() { if "$@"; then printf true; else printf false; fi; }
 state() { printf '{"ok":true,"podkop":%s,"box":%s,"enabled":%s}' "$(b podkop_up)" "$(b box_up)" "$(b enabled)"; }
+# Use the same conffile as the sing-box service (Podkop 0.7.24 writes this path).
+clash_config() {
+  path=$(uci -q get sing-box.main.conffile 2>/dev/null) || path=
+  if [ -z "$path" ]; then path=$(uci -q get podkop.settings.config_path 2>/dev/null) || path=; fi
+  if [ -n "$path" ]; then
+    case "$path" in /*) :;; *) return 1;; esac
+    [ -f "$path" ] && [ -r "$path" ] || return 1
+    listener=$(jq -er '.experimental.clash_api.external_controller | strings' "$path" 2>/dev/null) || return 1
+    secret=$(jq -er '.experimental.clash_api.secret // "" | strings | select(explode | all(. >= 32 and . != 127))' "$path" 2>/dev/null) || return 1
+  else
+    # Older installs may not have a managed sing-box conffile in UCI.
+    host=$(uci -q get podkop.settings.service_listen_address 2>/dev/null) || host=
+    [ -n "$host" ] || host=$lan_ip
+    listener="$host:9090"
+    secret=$(uci -q get podkop.settings.yacd_secret_key 2>/dev/null) || secret=
+  fi
+  if [ -e "$cfg/clash-token" ]; then IFS= read -r secret < "$cfg/clash-token" || return 1; fi
+  printf '%s' "$secret" | LC_ALL=C grep -q '[[:cntrl:]]' && return 1
+  host=${listener%:*}; port=${listener##*:}
+  [ "$host" != "$listener" ] || return 1
+  case "$host" in ''|0.0.0.0) host=127.0.0.1;; esac
+  case "$host" in *[!0-9.]*) return 1;; esac
+  case "$port" in ''|*[!0-9]*) return 1;; esac
+  awk -v host="$host" -v port="$port" '
+    BEGIN {
+      if(split(host, a, "[.]")!=4 || port!~/^[1-9][0-9]*$/ || length(port)>5 || port+0>65535) exit 1
+      for(i=1;i<=4;i++) if(a[i]!~/^(0|[1-9][0-9]*)$/ || length(a[i])>3 || a[i]+0>255) exit 1
+      exit !(a[1]==127 || a[1]==10 || (a[1]==192&&a[2]==168) || (a[1]==172&&a[2]>=16&&a[2]<=31))
+    }' </dev/null || return 1
+  api="http://$host:$port"
+}
 remote() {
-  secret=$(uci -q get podkop.settings.yacd_secret_key 2>/dev/null) || secret=
-  [ ! -r "$cfg/clash-token" ] || IFS= read -r secret < "$cfg/clash-token"
-  curl -fsS --noproxy '*' --connect-timeout 2 --max-time 6 --max-filesize 393216 \
-    -H "Authorization: Bearer $secret" "$api/$1" 2>/dev/null
+  # Pass the header on stdin, not via a process argument or a log.
+  printf 'Authorization: Bearer %s\n' "$secret" |
+    curl -fsS --noproxy '*' --connect-timeout 2 --max-time 6 --max-filesize 393216 \
+      -H @- "$api/$1" 2>/dev/null
 }
 inventory() {
-  remote proxies | jq -ce '
-    .proxies as $p | $p["main-urltest-out"] as $g
-    | if ($g.all|type)!="array" or ($g.now|type)!="string" then error("missing group") else
-      {ok:true,active:$g.now, nodes:[$g.all[0:32][] |
-       select(type=="string" and test("^[A-Za-z0-9_.-]{1,63}$")) |
-       . as $n | {name:$n, ms:null}]} end'
+  clash_config || fail '503 Service Unavailable' clash_config_invalid
+  wanted=
+  if [ -e "$cfg/urltest_group" ]; then
+    IFS= read -r wanted < "$cfg/urltest_group" || fail '503 Service Unavailable' clash_config_invalid
+    case "$wanted" in ''|*[!a-zA-Z0-9_.-]*) fail '503 Service Unavailable' clash_config_invalid;; esac
+    [ "$wanted" != GLOBAL ] && [ "${#wanted}" -le 63 ] || fail '503 Service Unavailable' clash_config_invalid
+  fi
+  raw=$(remote proxies) || fail '503 Service Unavailable' clash_unavailable
+  data=$(printf '%s' "$raw" | jq -ce --arg wanted "$wanted" '
+    def group: type=="object" and (.all|type)=="array";
+    def safe: type=="string" and test("^[A-Za-z0-9_.-]{1,63}$");
+    .proxies | select(type=="object") as $p |
+    if $wanted!="" then $p[$wanted] | if group then . else {error:"clash_group_unavailable"} end
+    elif ($p["main-urltest-out"] | group) then $p["main-urltest-out"]
+    else [$p | to_entries[] | select(.key!="GLOBAL" and (.value|group)) |
+      .value | select((.type // "" | ascii_downcase | gsub("[-_]";""))=="urltest")] |
+      if length==1 then .[0] elif length>1 then {error:"clash_group_ambiguous"}
+      else {error:"clash_group_unavailable"} end
+    end |
+    if has("error") then . else
+      {ok:true,active:((.now|select(safe)) // ""),nodes:[.all[]|select(safe)|{name:.,ms:null}][0:32]}
+    end' 2>/dev/null) || fail '503 Service Unavailable' clash_response_invalid
+  reason=$(printf '%s' "$data" | jq -r '.error // ""')
+  case "$reason" in
+    clash_group_unavailable|clash_group_ambiguous) fail '503 Service Unavailable' "$reason";;
+  esac
 }
 delay() {
   enc=$(printf %s "$probe" | jq -sRr @uri)
@@ -62,23 +128,23 @@ case "${REQUEST_METHOD:-}:${QUERY_STRING:-}" in
     ok '{"ok":true,"up":false}'
     ;;
   GET:op=nodes)
-    data=$(inventory) || fail '503 Service Unavailable' clash_unavailable
+    inventory
     ok "$data";;
   GET:op=active)
-    data=$(inventory) || fail '503 Service Unavailable' clash_unavailable
+    inventory
     name=$(printf '%s' "$data" | jq -er '.active|select(test("^[A-Za-z0-9_.-]{1,63}$"))') ||
       fail '503 Service Unavailable' no_active_node
     d=$(delay "$name") || d=null
     # Never label a latency as active if URLTest switched while it ran.
-    after=$(inventory) || fail '503 Service Unavailable' clash_unavailable
-    [ "$(printf '%s' "$after" | jq -r .active)" = "$name" ] ||
+    inventory
+    [ "$(printf '%s' "$data" | jq -r .active)" = "$name" ] ||
       fail '409 Conflict' active_changed
     ok "$(jq -cn --arg name "$name" --argjson ms "$d" '{ok:true,name:$name,ms:$ms}')";;
   GET:op=delay\&id=*)
     name=${QUERY_STRING#op=delay\&id=}
     case "$name" in ''|*[!a-zA-Z0-9_.-]*) fail '400 Bad Request' bad_node;; esac
     [ "${#name}" -le 63 ] || fail '400 Bad Request' bad_node
-    data=$(inventory) || fail '503 Service Unavailable' clash_unavailable
+    inventory
     printf '%s' "$data" | jq -e --arg n "$name" 'any(.nodes[]; .name==$n)' >/dev/null ||
       fail '404 Not Found' unknown_node
     d=$(delay "$name") || d=null
@@ -103,3 +169,4 @@ case "${REQUEST_METHOD:-}:${QUERY_STRING:-}" in
     ok "$(state)";;
   *) fail '404 Not Found' unknown_operation;;
 esac
+

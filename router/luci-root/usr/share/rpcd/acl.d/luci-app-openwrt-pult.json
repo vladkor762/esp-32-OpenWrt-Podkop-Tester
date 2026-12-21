@@ -1,0 +1,1 @@
+{"luci-app-openwrt-pult":{"description":"Manage the OpenWrt TesterTool service","read":{"ubus":{"openwrt-pult":["info","networks"]}},"write":{"ubus":{"openwrt-pult":["reveal","rotate","set_network"]}}}}

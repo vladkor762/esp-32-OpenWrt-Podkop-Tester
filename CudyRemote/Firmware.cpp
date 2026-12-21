@@ -98,6 +98,7 @@ Button enter{ENTER}, back{BACK};
 
 enum Panel {HOME,MENU,DIAG,TEST,CONTROL,SERVERS,SIGNAL,LOG_MENU,LOCAL_LOG,REMOTE_LOG,CONFIRM};
 Panel page=HOME; int cursor=0, diagIndex=-1, batch=-1, encoderRemainder=0;
+int menuCursor=0,journalCursor=0,controlCursor=0;
 enum class CheckResult { Pending, Passed, Failed };
 CheckResult checks[5];
 const char* labels[]={"Роутер","Интернет WAN","Podkop","sing-box","Активный сервер"};
@@ -106,7 +107,7 @@ struct Node {String name;int ms=-2;uint32_t measuredAt=0;};
 Node nodes[MAX_NODES]; unsigned nnodes=0;
 bool podkop=false, box=false, autostart=false, ready=false, busy=false;
 String pendingLog, shownLog;
-bool logLoading=false, wantNodes=false, wantBatch=false;
+bool logLoading=false, wantNodes=false, wantBatch=false, wantStatus=false;
 
 
 // One background task owns HTTP/TLS. It never writes UI state.
@@ -241,7 +242,7 @@ bool closePortal=false;
 void startAP(){
   if(ap)return;
   ++generation; batch=diagIndex=-1;nextNet=0;net=-1;ready=false;
-  pendingLog=shownLog="";logLoading=wantNodes=wantBatch=false;
+  pendingLog=shownLog="";logLoading=wantNodes=wantBatch=wantStatus=false;
   char pw[16];snprintf(pw,sizeof(pw),"C%08lX",(unsigned long)esp_random());apPass=pw;
   WiFi.disconnect(false,false);WiFi.mode(WIFI_AP);
   if(!WiFi.softAP("Cudy-Setup",apPass.c_str(),1,0,1)){WiFi.mode(WIFI_STA);banner="Ошибка точки Wi-Fi";repaint=true;return;}
@@ -276,7 +277,7 @@ void maintainWifi(uint32_t now){
     }else{
       note("Wi-Fi потерян");++generation;ready=health=false;
       batch=diagIndex=-1;nnodes=0;active="";
-      pendingLog=shownLog="";logLoading=wantNodes=wantBatch=false;
+      pendingLog=shownLog="";logLoading=wantNodes=wantBatch=wantStatus=false;
       if(page!=LOCAL_LOG)page=HOME;cursor=0;
     }
   }
@@ -340,10 +341,11 @@ void webSetup(){
   });
   const char* headers[]={"Origin"};web.collectHeaders(headers,1);
 }
-void freshPage(Panel p){
+void freshPage(Panel p,int focus=0){
   if(p!=REMOTE_LOG){pendingLog=shownLog="";logLoading=false;}
   if(p!=SERVERS){wantNodes=wantBatch=false;}
-  page=p;cursor=0;encoderRemainder=0;repaint=true;
+  if(p!=CONTROL)wantStatus=false;
+  page=p;cursor=focus;encoderRemainder=0;repaint=true;
 }
 void setState(JsonDocument& d){
   bool a=d["podkop"]|false, s=d["box"]|false, e=d["enabled"]|false;
@@ -360,11 +362,8 @@ void stepDone(bool success,const String& why){
   if(++diagIndex==5){diagIndex=-1;note("Диагностика: OK");}
 }
 void startDiag(){
-  if(!busy && batch<0){
-    for(int i=0;i<5;i++){checks[i]=CheckResult::Pending;reasons[i]="";}
-    freshPage(TEST);diagIndex=0;
-    if(!request("op=status"))stepDone(false,"Нет профиля API");
-  }
+  for(int i=0;i<5;i++){checks[i]=CheckResult::Pending;reasons[i]="";}
+  freshPage(TEST);diagIndex=0;
 }
 void parseNodes(JsonDocument& d){
   Node prior[MAX_NODES]; unsigned count=nnodes;
@@ -385,6 +384,11 @@ String apiFailure(int code,JsonDocument& d,bool invalidJson){
   if(invalidJson)return "Некорректный ответ";
   const String error=d["error"]|"";
   if(error=="clash_unavailable")return "Нет API sing-box";
+  if(error=="clash_config_invalid")return "Настройте API sing-box";
+  if(error=="clash_group_unavailable")return "Нет группы URL-теста";
+  if(error=="clash_group_ambiguous")return "Несколько групп";
+  if(error=="clash_response_invalid")return "Ошибка API sing-box";
+  if(error=="source_denied")return "Выберите сеть пульта";
   if(error=="no_active_node")return "Нет активного сервера";
   if(error=="active_changed")return "Сервер сменился";
   if(error=="unknown_node")return "Сервер исчез из списка";
@@ -406,6 +410,8 @@ void acceptReply(){
   String op=incoming.op;
   String why=ok?String():apiFailure(incoming.code,d,bool(err));
   if(op=="op=status"){
+    wantStatus=false;
+    if(page==CONTROL)banner=why;
     if(ok){
       setState(d);
       if(!health)note("API роутера доступен");
@@ -415,12 +421,17 @@ void acceptReply(){
       health=ready=false;
     }
     if(diagIndex==0)stepDone(ok,ok?"Доступен":why);
-  }else if(op=="op=wan"&&diagIndex==1){
-    bool up=ok&&(d["up"]|false);stepDone(up,up?"Доступен":ok?"Нет ответа WAN":why);
-  }else if(op=="op=active"&&diagIndex==4){
-    int ms=d["ms"]|-1;
-    if(ok&&ms>0)stepDone(true,String(d["name"]|"")+" "+String(ms)+" мс");
-    else stepDone(false,ok?"Сервер не ответил":why);
+  }else if(op=="op=wan"){
+    if(page==TEST&&diagIndex==1){
+      bool up=ok&&(d["up"]|false);
+      stepDone(up,up?"Доступен":ok?"Нет ответа WAN":why);
+    }
+  }else if(op=="op=active"){
+    if(page==TEST&&diagIndex==4){
+      int ms=d["ms"]|-1;
+      if(ok&&ms>0)stepDone(true,String(d["name"]|"")+" "+String(ms)+" мс");
+      else stepDone(false,ok?"Сервер не ответил":why);
+    }
   }else if(op=="op=nodes"){
     if(ok&&batch<0)parseNodes(d);
     if(page==SERVERS){
@@ -429,7 +440,8 @@ void acceptReply(){
       else banner=why;
       wantBatch=false;
     }
-  }else if(op.startsWith("op=delay")&&batch>=0&&batch<int(nnodes)){
+  }else if(op.startsWith("op=delay")){
+    if(batch<0||batch>=int(nnodes))return;
     if(!ok){
       batch=-1;
       if(page==SERVERS)banner=why;
@@ -447,21 +459,24 @@ void acceptReply(){
       nlines=0;if(ok)for(JsonVariant a:d["lines"].as<JsonArray>()){if(nlines>=16)break;routerLines[nlines++]=String(a.as<const char*>());}
       else banner=why;
     }
-  }else{
+  }else if(op=="op=stop"||op=="op=enable"||op=="op=disable"||op=="op=restart"||op=="op=start"){
+    String result=why;
     if(ok){
       setState(d);
       bool expected=(op=="op=stop"&&!podkop&&!box)||(op=="op=enable"&&autostart)||
                     (op=="op=disable"&&!autostart)||
                     ((op=="op=restart"||op=="op=start")&&podkop&&box);
-      banner=expected?"Команда выполнена":"Нет подтверждения";
-    } else banner=why;
-    note(banner);
+      result=expected?"Команда выполнена":"Нет подтверждения";
+    }
+    if(page==CONTROL)banner=result;
+    note(result);
   }
   repaint=true;
 }
 void background(uint32_t now){
   acceptReply();
   if(ap||busy||!wasWifi)return;
+  if(diagIndex==0){if(!request("op=status"))stepDone(false,"Нет профиля API");return;}
   if(diagIndex==1){if(!request("op=wan"))stepDone(false,"Нет профиля API");return;}
   if(diagIndex==2){stepDone(podkop,podkop?"Запущен":"Не запущен");return;}
   if(diagIndex==3){stepDone(box,box?"Запущен":"Не запущен");return;}
@@ -475,6 +490,11 @@ void background(uint32_t now){
     if(!request("op=nodes")){wantBatch=false;banner="Нет профиля API";repaint=true;}
     return;
   }
+  if(page==CONTROL&&wantStatus){
+    wantStatus=false;
+    if(!request("op=status")){banner="Нет профиля API";repaint=true;}
+    return;
+  }
   if(batch>=0){if(!request("op=delay&id="+nodes[batch].name))batch=-1;return;}
   
   if(now-lastStatus>25000){lastStatus=now;if(request("op=status"))return;}
@@ -482,6 +502,7 @@ void background(uint32_t now){
 }
 
 constexpr uint16_t MUTED_TEXT=0xBDF7; // Distinct from the gray status outline.
+constexpr uint16_t SELECTED_BG=0x19CD, PANEL_BG=0x10A4;
 uint8_t glyphIndex(const unsigned char*& p){
   uint16_t u=*p++;
   if(u>=0xC0&&u<0xE0&&(*p&0xC0)==0x80){uint16_t tail=*p++;u=((u&31)<<6)|(tail&63);}
@@ -545,13 +566,13 @@ const char* title(){
   switch(page){
     case MENU:return "Меню";case DIAG:case TEST:return "Диагностика сети";case CONTROL:case CONFIRM:return "Управление Подкопом";
     case SERVERS:return "Серверы";case SIGNAL:return "Уровень сигнала";case LOCAL_LOG:return "События пульта";
-    case REMOTE_LOG:return "Логи OpenWrt";case LOG_MENU:return "Журнал";default:return "";
+    case REMOTE_LOG:return shownLog=="op=proxylog"?"Журнал Подкопа":"Журнал роутера";case LOG_MENU:return "Журнал";default:return "";
   }
 }
 void row(int y,bool selected,String text,uint16_t color=GRAY){
-  screen.drawRoundRect(3,y,154,17,3,selected?ST77XX_CYAN:color);
-  if(selected&&color!=GRAY)screen.fillRect(6,y+4,2,8,color);
-  txt(10,y+1,text,ST77XX_WHITE,1,144);
+  if(selected)screen.fillRoundRect(3,y,153,17,3,SELECTED_BG);
+  if(color!=GRAY||selected)screen.fillRect(5,y+4,2,9,color!=GRAY?color:ST77XX_CYAN);
+  txt(10,y+1,text,ST77XX_WHITE,1,140);
 }
 unsigned countItems(){
   switch(page){
@@ -580,7 +601,8 @@ void renderFrame(uint32_t frameTime){
   if(page==SIGNAL){
     uint16_t c=rssi>=-60?ST77XX_GREEN:rssi>=-74?ST77XX_YELLOW:ST77XX_RED;
     screen.drawRoundRect(18,30,124,39,7,c);
-    txt(29,35,String(rssi)+" dBm",c,2);txt(5,83,WiFi.SSID());txt(5,103,WiFi.BSSIDstr(),MUTED_TEXT);
+    txt(29,35,String(rssi)+" dBm",c,2);txt(5,77,WiFi.SSID());txt(5,93,WiFi.BSSIDstr(),MUTED_TEXT);
+    txt(5,110,"Назад",MUTED_TEXT);
     return;
   }
   int top=18, visible=5;
@@ -588,8 +610,21 @@ void renderFrame(uint32_t frameTime){
   if(page==CONTROL){visible=3;txt(6,79,ready?(box?"sing-box запущен":"sing-box остановлен"):"Статус неизвестен",MUTED_TEXT);}
   if(page==TEST)visible=4;
   if(page==LOCAL_LOG||page==REMOTE_LOG)visible=5;
-  int start=max(0,cursor-visible+1);
-  for(unsigned i=start;i<countItems()&&int(i)<start+visible;i++){
+  if((page==LOCAL_LOG&&!nnotes)||(page==REMOTE_LOG&&!nlines)){
+    screen.fillRoundRect(4,38,152,34,4,PANEL_BG);
+    const char* empty=page==REMOTE_LOG&&logLoading?"Загрузка...":banner.isEmpty()?"Нет записей":"Нет данных";
+    txt(11,47,empty);
+  }else{
+    const int count=int(countItems());
+    const int start=max(0,cursor-visible+1);
+    if(count>visible){
+      const int height=visible*18-1;
+      const int thumb=max(5,height*visible/count);
+      const int y=top+(height-thumb)*start/(count-visible);
+      screen.drawFastVLine(158,top,height,BORDER);
+      screen.drawFastVLine(158,y,thumb,MUTED_TEXT);
+    }
+    for(unsigned i=start;i<unsigned(count)&&int(i)<start+visible;i++){
     String label;uint16_t c=GRAY;int y=top+(int(i)-start)*18;
     switch(page){
       case MENU: {const char* a[]={"Диагностика сети","Управление Подкопом","Серверы","Уровень сигнала","Журнал"};label=a[i];break;}
@@ -615,11 +650,16 @@ void renderFrame(uint32_t frameTime){
       case REMOTE_LOG:label=nlines?routerLines[nlines-1-i]:logLoading?"Загрузка...":banner.isEmpty()?"Нет записей":"Нет данных";break;
       default: break;
     }
-    row(y,int(i)==cursor,label,c);
+      row(y,int(i)==cursor,label,c);
+    }
   }
   if(page==TEST)txt(5,99,reasons[cursor].isEmpty()?(diagIndex>=0?"Проверка...":"Не проверено"):reasons[cursor],MUTED_TEXT);
   if(!banner.isEmpty()&&page!=TEST)txt(5,110,banner,ST77XX_YELLOW);
-  else if(busy&&page!=TEST&&page!=SERVERS)txt(5,110,"Запрос...",MUTED_TEXT);
+  else if(page!=TEST){
+    const char* footer=page==SERVERS&&(wantNodes||wantBatch)?"Загрузка...":
+                       page==CONTROL&&(wantStatus||(!ready&&busy))?"Загрузка...":"Назад";
+    txt(5,110,footer,MUTED_TEXT);
+  }
 }
 void draw(){
   repaint=false;
@@ -633,9 +673,9 @@ void draw(){
 void selectItem(){
   switch(page){
     case MENU:
-      banner="";
+      menuCursor=cursor;banner="";
       if(cursor==0)freshPage(DIAG);
-      else if(cursor==1){freshPage(CONTROL);request("op=status");}
+      else if(cursor==1){freshPage(CONTROL);wantStatus=true;}
       else if(cursor==2){freshPage(SERVERS);wantNodes=batch<0;}
       else if(cursor==3)freshPage(SIGNAL);
       else freshPage(LOG_MENU);
@@ -645,14 +685,14 @@ void selectItem(){
       if(busy||!ready){banner="Сначала нужен статус";break;}
       pendingCommand=cursor==0?"restart":cursor==1?(podkop?"stop":"start"):(autostart?"disable":"enable");
       if(pendingCommand=="start"){if(request("op=start",true))note("Запрошен запуск");}
-      else freshPage(CONFIRM);
+      else{controlCursor=cursor;freshPage(CONFIRM);}
       break;
     case CONFIRM:
       if(cursor==1){
         if(!request("op="+pendingCommand,true)){banner="Команда не отправлена";break;}
         note("Команда: "+pendingCommand);
       }
-      freshPage(CONTROL);break;
+      freshPage(CONTROL,controlCursor);break;
     case SERVERS:
       if(cursor==int(nnodes)&&batch<0){
         banner="";
@@ -661,6 +701,7 @@ void selectItem(){
       }
       break;
     case LOG_MENU:
+      journalCursor=cursor;
       if(cursor==0)freshPage(LOCAL_LOG);
       else {
         const String op=cursor==1?"op=proxylog":"op=routerlog";
@@ -678,9 +719,9 @@ void backPage(){
   if(ap){endAP();return;}
   if(page==MENU)freshPage(HOME);
   else if(page==TEST){diagIndex=-1;freshPage(DIAG);}
-  else if(page==CONFIRM)freshPage(CONTROL);
-  else if(page==LOCAL_LOG||page==REMOTE_LOG)freshPage(LOG_MENU);
-  else if(page!=HOME)freshPage(MENU);
+  else if(page==CONFIRM)freshPage(CONTROL,controlCursor);
+  else if(page==LOCAL_LOG||page==REMOTE_LOG)freshPage(LOG_MENU,journalCursor);
+  else if(page!=HOME)freshPage(MENU,menuCursor);
 }
 void setup(){
   pinMode(A,INPUT_PULLUP);pinMode(B,INPUT_PULLUP);
@@ -705,16 +746,17 @@ void loop(){
   int backEvent=back.poll(now,true), enterEvent=enter.poll(now,false);
   if(backEvent==2)startAP();
   else if(backEvent==1)backPage();
-  if(enterEvent==1&&!ap&&page!=HOME&&wasWifi)selectItem();
+  else if(enterEvent==1&&!ap&&page!=HOME&&wasWifi)selectItem();
   int32_t raw;
   portENTER_CRITICAL(&mux);raw=turns;turns=0;portEXIT_CRITICAL(&mux);
   encoderRemainder+=raw;int step=encoderRemainder/PER_STEP;encoderRemainder%=PER_STEP;
   if(step&&!ap&&wasWifi){
-    if(page==HOME){if(step>0)freshPage(MENU);}
+    if(page==HOME){if(step>0)freshPage(MENU,menuCursor);}
     else if(page!=SIGNAL){const int next=constrain(cursor+step,0,int(countItems())-1);if(next!=cursor){cursor=next;repaint=true;}}
   }
   if(cursor>=int(countItems()))cursor=int(countItems())-1;
   if(repaint&&now-lastPaint>=70){lastPaint=now;draw();}
   delay(2);
 }
+
 

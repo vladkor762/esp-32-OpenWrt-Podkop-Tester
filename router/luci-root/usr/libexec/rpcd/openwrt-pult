@@ -1,0 +1,88 @@
+#!/bin/sh
+# rpcd exec plugin; every privileged operation has its own LuCI ACL method.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+cfg=/etc/cudy-remote
+ctl=/usr/sbin/openwrt-pultctl
+. /usr/libexec/openwrt-pult-common.sh
+fail(){ printf '{"ok":false,"error":"%s"}\n' "$1"; }
+ack(){ printf '{"ok":true}\n'; }
+network_ip(){
+  local wan pair
+  IFS= read -r wan < "$cfg/wan" || return 1
+  pair=$(pult_network "$1" "" "$wan") || return 1
+  set -- $pair
+  printf '%s\n' "$1"
+}
+ssids(){
+  for s in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+    printf '%s\n' "$s" | grep -Eq '^([A-Za-z0-9_-]+|@wifi-iface\[[0-9]+\])$' || continue
+    [ "$(uci -q get "wireless.$s.mode")" = ap ] || continue
+    [ "$(uci -q get "wireless.$s.disabled")" != 1 ] || continue
+    radio=$(uci -q get "wireless.$s.device")
+    pult_name "$radio" || continue
+    [ "$(uci -q get "wireless.$radio.disabled")" != 1 ] || continue
+    band=$(uci -q get "wireless.$radio.band")
+    [ -n "$band" ] || band=$(uci -q get "wireless.$radio.hwmode")
+    case "$band" in 2g|11g) :;; *) continue;; esac
+    nets=$(uci -q get "wireless.$s.network")
+    case " $nets " in *" $1 "*) :;; *) continue;; esac
+    ssid=$(uci -q get "wireless.$s.ssid")
+    [ -n "$ssid" ] && [ "${#ssid}" -le 32 ] || continue
+    jq -cn --arg s "$ssid" '$s'
+  done | jq -cs 'unique'
+}
+case "${1:-}" in
+list)
+  printf '%s\n' '{"info":{},"networks":{},"reveal":{},"rotate":{},"set_network":{"network":"String"}}'
+  ;;
+call)
+  case "${2:-}" in
+  info)
+    network= ip= running=false token_set=false
+    [ ! -r "$cfg/network" ] || IFS= read -r network < "$cfg/network"
+    [ ! -r "$cfg/ip" ] || IFS= read -r ip < "$cfg/ip"
+    pult_name "$network" || network=
+    pult_private_ip "$ip" || ip=
+    if [ -r "$cfg/token" ] && grep -qEx '[a-f0-9]{64}' "$cfg/token"; then token_set=true; fi
+    "$pult_service" running >/dev/null 2>&1 && running=true
+    cert=
+    if [ -r "$cfg/server.crt" ]; then
+      cert=$(head -c 2600 "$cfg/server.crt")
+      case "$cert" in '-----BEGIN CERTIFICATE-----'*'-----END CERTIFICATE-----') :;; *) cert=;; esac
+    fi
+    jq -cn --arg n "$network" --arg ip "$ip" --arg cert "$cert" \
+      --argjson running "$running" --argjson key "$token_set" \
+      '{ok:true,network:$n,ip:$ip,certificate:$cert,running:$running,token_set:$key}'
+    ;;
+  networks)
+    for n in $(uci -q show network | sed -n 's/^network\.\([A-Za-z0-9_-]*\)=interface$/\1/p'); do
+      ip=$(network_ip "$n") || continue
+      jq -cn --arg n "$n" --arg ip "$ip" --argjson ssids "$(ssids "$n")" \
+        '{name:$n,ip:$ip,ssids:$ssids}'
+    done | jq -cs '{ok:true,networks:.}'
+    ;;
+  reveal)
+    token=
+    [ ! -r "$cfg/token" ] || IFS= read -r token < "$cfg/token"
+    if [ "${#token}" -eq 64 ] && printf '%s\n' "$token" | grep -qEx '[a-f0-9]{64}'; then
+      printf '%s' "$token" | jq -Rc '{ok:true,token:.}'
+    else fail token_unavailable; fi
+    ;;
+  rotate)
+    if "$ctl" rotate </dev/null >/dev/null 2>&1; then ack; else fail rotate_failed; fi
+    ;;
+  set_network)
+    raw=$(head -c 8193)
+    [ "${#raw}" -le 8192 ] || { fail invalid_network; exit 0; }
+    network=$(printf '%s' "$raw" | jq -er '.network | strings' 2>/dev/null) ||
+      { fail invalid_network; exit 0; }
+    network_ip "$network" >/dev/null || { fail invalid_network; exit 0; }
+    if "$ctl" network "$network" </dev/null >/dev/null 2>&1; then ack; else fail bind_failed; fi
+    ;;
+  *) fail unknown_method;;
+  esac
+  ;;
+*) exit 1;;
+esac

@@ -100,7 +100,7 @@ enum Panel {HOME,MENU,DIAG,TEST,CONTROL,SERVERS,SIGNAL,LOG_MENU,LOCAL_LOG,REMOTE
 Panel page=HOME; int cursor=0, diagIndex=-1, batch=-1, encoderRemainder=0;
 enum class CheckResult { Pending, Passed, Failed };
 CheckResult checks[5];
-const char* labels[]={"Роутер","Интернет WAN","Подкоп","sing-box","Активный сервер"};
+const char* labels[]={"Роутер","Интернет WAN","Podkop","sing-box","Активный сервер"};
 String reasons[5], active, banner, pendingCommand;
 struct Node {String name;int ms=-2;uint32_t measuredAt=0;};
 Node nodes[MAX_NODES]; unsigned nnodes=0;
@@ -218,7 +218,7 @@ void portal(){
   for(unsigned i=0;i<nnet;i++){
     out+="<article>"+h(nets[i].ssid)+"<br><small>"+h(nets[i].url)+"</small><form method=post action=/delete><button name=i value="+String(i)+">Удалить</button></form></article>";
   }
-  out+=F(R"PORTAL(<form id=profile method=post action=/add><label>Имя сети Wi-Fi<input name=s maxlength=32 required placeholder='SSID'></label><label>Пароль сети Wi-Fi<input name=p type=password maxlength=63></label><p><small>Для управления роутером заполни следующие три поля. Для измерения сигнала их можно оставить пустыми.</small></p><label>HTTPS-адрес API<input name=u maxlength=160 placeholder='https://192.168.2.1:8443/cgi-bin/pult'></label><label>Ключ API<input name=t type=password maxlength=128 placeholder='64 символа токена'></label><label>Сертификат PEM<textarea name=c rows=5 maxlength=2600 placeholder='Весь блок BEGIN … END CERTIFICATE'></textarea></label><input type=hidden name=e><p id=err role=alert style='color:#ffb5ab' hidden></p><button id=save>Сохранить профиль</button></form><form method=post action=/done><button>Готово и подключиться</button></form><p><small>Чтобы заменить сохранённый SSID, сохрани его снова. Пароли на странице не показываются.</small></p><script>
+  out+=F(R"PORTAL(<form id=profile method=post action=/add><label>Имя сети Wi-Fi<input name=s maxlength=32 required placeholder='SSID'></label><label>Пароль сети Wi-Fi<input name=p type=password maxlength=63></label><p><small>Для управления роутером заполните следующие три поля. Для измерения сигнала их можно оставить пустыми.</small></p><label>HTTPS-адрес API<input name=u maxlength=160 placeholder='https://192.168.2.1:8443/cgi-bin/pult'></label><label>Ключ API<input name=t type=password maxlength=128 placeholder='64 символа токена'></label><label>Сертификат PEM<textarea name=c rows=5 maxlength=2600 placeholder='Весь блок BEGIN … END CERTIFICATE'></textarea></label><input type=hidden name=e><p id=err role=alert style='color:#ffb5ab' hidden></p><button id=save>Сохранить профиль</button></form><form method=post action=/done><button>Готово и подключиться</button></form><p><small>Чтобы заменить сохранённый SSID, сохраните его снова. Пароли на странице не показываются.</small></p><script>
 const form=document.getElementById('profile'),err=document.getElementById('err'),button=document.getElementById('save');
 form.addEventListener('submit',async ev=>{
   ev.preventDefault(); err.hidden=true; button.disabled=true;
@@ -228,7 +228,7 @@ form.addEventListener('submit',async ev=>{
     const res=await fetch('/add',{method:'POST',body:data});
     if(res.status===204){location.replace('/');return;}
     err.textContent=(await res.text())||'Не удалось сохранить профиль.';
-  } catch(e) {err.textContent='Нет связи с ESP32. Проверь подключение к Cudy-Setup и повтори.';}
+  } catch(e) {err.textContent='Нет связи с ESP32. Проверьте подключение к Cudy-Setup и повторите попытку.';}
   button.disabled=false;err.hidden=false;
 });
 </script>)PORTAL");
@@ -295,19 +295,19 @@ void webSetup(){
     Profile p{web.arg("s"),web.arg("p"),web.arg("u"),web.arg("t"),web.arg("c")};
     p.cert.replace("\r","");p.cert.trim();p.url.trim();p.token.trim();
     const char* invalid=nullptr;
-    if(p.ssid.isEmpty()||p.ssid.length()>32)invalid="SSID: введи имя Wi-Fi длиной от 1 до 32 байт.";
-    else if(p.pass.length()>63||(!p.pass.isEmpty()&&p.pass.length()<8))invalid="Пароль Wi-Fi: от 8 до 63 символов. Для открытой сети оставь поле пустым.";
-    else if(p.url.isEmpty()&&(!p.token.isEmpty()||!p.cert.isEmpty()))invalid="HTTPS-адрес API: впиши адрес. Серый текст в поле не сохраняется.";
+    if(p.ssid.isEmpty()||p.ssid.length()>32)invalid="SSID: введите имя Wi-Fi длиной от 1 до 32 байт.";
+    else if(p.pass.length()>63||(!p.pass.isEmpty()&&p.pass.length()<8))invalid="Пароль Wi-Fi: от 8 до 63 символов. Для открытой сети оставьте поле пустым.";
+    else if(p.url.isEmpty()&&(!p.token.isEmpty()||!p.cert.isEmpty()))invalid="HTTPS-адрес API: введите адрес. Серый текст в поле не сохраняется.";
     else if(!p.url.isEmpty()){
       if(!validUrl(p.url))invalid="HTTPS-адрес API: нужен локальный IP и адрес вида https://192.168.2.1:8443/cgi-bin/pult без ?op=status.";
-      else if(!validToken(p.token))invalid="Ключ API: вставь только токен из 64 символов (0–9 и a–f).";
+      else if(!validToken(p.token))invalid="Ключ API: вставьте только токен из 64 символов (0–9 и a–f).";
       else if(p.cert.length()>2450||!p.cert.startsWith("-----BEGIN CERTIFICATE-----\n")||!p.cert.endsWith("\n-----END CERTIFICATE-----"))
-        invalid="Сертификат PEM: вставь весь блок BEGIN … END CERTIFICATE вместе с переносами строк.";
+        invalid="Сертификат PEM: вставьте весь блок BEGIN … END CERTIFICATE вместе с переносами строк.";
     }
     if(invalid){web.send(400,"text/plain; charset=utf-8",invalid);return;}
     if(p.url.isEmpty()){p.token="";p.cert="";}else p.cert+="\n";
     unsigned i=0;while(i<nnet&&nets[i].ssid!=p.ssid)i++;
-    if(i==MAX_NETS){web.send(400,"text/plain; charset=utf-8","Максимум 6 профилей. Удали ненужный или обнови существующий SSID.");return;}
+    if(i==MAX_NETS){web.send(400,"text/plain; charset=utf-8","Максимум 6 профилей. Удалите ненужный профиль или обновите существующий.");return;}
     const unsigned before=nnet;Profile old=nets[i];
     if(i==nnet)++nnet;
     nets[i]=p;
@@ -379,7 +379,7 @@ void acceptReply(){
   auto err=deserializeJson(d,incoming.body);
   bool ok=incoming.code==200&&!err&&(d["ok"]|false);
   String op=incoming.op;
-  String why=incoming.code==401?"Проверь ключ":incoming.code<=0?"Нет связи с API":"Проверка недоступна";
+  String why=incoming.code==401?"Проверьте ключ":incoming.code<=0?"Нет связи с API":"Проверка недоступна";
   if(op=="op=status"){
     if(ok){
       setState(d);
@@ -413,7 +413,7 @@ void acceptReply(){
       bool expected=(op=="op=stop"&&!podkop&&!box)||(op=="op=enable"&&autostart)||
                     (op=="op=disable"&&!autostart)||
                     ((op=="op=restart"||op=="op=start")&&podkop&&box);
-      banner=expected?"Команда выполнена":"Статус не подтверждён";
+      banner=expected?"Команда выполнена":"Нет подтверждения";
     } else banner=why;
     note(banner);
   }
@@ -440,6 +440,20 @@ uint8_t glyphIndex(const unsigned char*& p){
   return u>=32&&u<=126?u-32:u>=0x410&&u<=0x44F?95+u-0x410:u==0x401?159:u==0x451?160:'?'-32;
 }
 int advanceOf(uint8_t idx){return pgm_read_byte(&cudyFont[idx][0]);}
+int glyphCount(const String& s){
+  const auto* cur=reinterpret_cast<const unsigned char*>(s.c_str());
+  int count=0;
+  while(*cur){glyphIndex(cur);++count;}
+  return count;
+}
+String fitName(const String& s,int cols){
+  if(glyphCount(s)<=cols)return s;
+  if(cols<2)return "~";
+  const auto* first=reinterpret_cast<const unsigned char*>(s.c_str());
+  const auto* cur=first;
+  for(int n=1;n<cols&&*cur;++n)glyphIndex(cur);
+  return s.substring(0,size_t(cur-first))+"~";
+}
 void drawGlyph(int x,int y,uint8_t idx,uint16_t color,int scale){
   for(int row=0;row<UI_FONT_HEIGHT;row++){
     uint8_t bits=pgm_read_byte(&cudyFont[idx][row+1]);
@@ -507,8 +521,9 @@ void renderFrame(uint32_t frameTime){
     }else{
       // OpenWrt wordmark treatment, no third-party font or bitmap assets.
       screen.drawRoundRect(11,28,138,39,7,ST77XX_CYAN);
-      txt(28,33,"OpenWrt",ST77XX_CYAN,2);txt(13,79,WiFi.SSID(),ST77XX_WHITE,1);
-      txt(13,109,"Вниз: меню",MUTED_TEXT);
+      txt(31,33,"OpenWrt",ST77XX_CYAN,2);
+      const String ssid=WiFi.SSID();
+      txt(max(8,(int(screen.width())-7*glyphCount(ssid))/2),79,ssid,MUTED_TEXT,1,144);
     }
     return;
   }
@@ -529,7 +544,7 @@ void renderFrame(uint32_t frameTime){
     String label;uint16_t c=GRAY;int y=top+(int(i)-start)*18;
     switch(page){
       case MENU: {const char* a[]={"Диагностика сети","Управление Подкопом","Серверы","Уровень сигнала","Журнал"};label=a[i];break;}
-      case DIAG:label="Запустить диагностику";break;
+      case DIAG:label="Начать проверку";break;
       case TEST:label=labels[i];c=checks[i]==CheckResult::Passed?ST77XX_GREEN:checks[i]==CheckResult::Failed?ST77XX_RED:GRAY;break;
       case CONTROL:
         if(i==0)label="Перезапустить";
@@ -542,7 +557,7 @@ void renderFrame(uint32_t frameTime){
         {const Node& n=nodes[i];bool selected=n.name==active;
         int ms=frameTime-n.measuredAt>180000?-2:n.ms;
         String suffix=ms>=0?String(ms)+"мс":ms==-1?"нет":"--";
-        label=String(selected?"> ":"  ")+n.name.substring(0,15)+" "+suffix;
+        label=String(selected?"> ":"  ")+fitName(n.name,20-3-glyphCount(suffix))+" "+suffix;
         c=ms>=0?ST77XX_GREEN:ms==-1?ST77XX_RED:GRAY;
         if(selected)screen.fillRect(1,y+3,2,10,ST77XX_YELLOW);
         break;}
@@ -572,7 +587,7 @@ void selectItem(){
       banner="";
       if(cursor==0)freshPage(DIAG);
       else if(cursor==1){freshPage(CONTROL);request("op=status");}
-      else if(cursor==2){freshPage(SERVERS);if(!request("op=nodes"))banner=busy?"Занято. Нажми Enter":"Нет профиля API";}
+      else if(cursor==2){freshPage(SERVERS);if(!request("op=nodes"))banner=busy?"Занято. Нажмите Enter":"Нет профиля API";}
       else if(cursor==3)freshPage(SIGNAL);
       else freshPage(LOG_MENU);
       break;
@@ -595,7 +610,7 @@ void selectItem(){
       break;
     case LOG_MENU:
       if(cursor==0)freshPage(LOCAL_LOG);
-      else if(busy){banner="Занято. Повтори позже";}
+      else if(busy){banner="Повторите позже";}
       else {String op=cursor==1?"op=proxylog":"op=routerlog";nlines=0;freshPage(REMOTE_LOG);if(!request(op)&&!busy)banner="Нет профиля API";}
       break;
     default:break;

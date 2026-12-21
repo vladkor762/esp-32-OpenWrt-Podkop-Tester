@@ -16,7 +16,47 @@ constexpr int A=0,B=1,ENTER=3,BACK=4,CLK=6,MOSI_PIN=7,CS=10,RST=5,DC=20;
 constexpr unsigned MAX_NETS=6, MAX_NODES=32;
 constexpr int PER_STEP=4; // One V635A detent produces four quadrature transitions.
 constexpr int GRAY=0x6B4D, BG=0x0841, BORDER=0x32B7;
-Adafruit_ST7735 screen(&SPI,CS,DC,RST);
+Adafruit_ST7735 tft(&SPI,CS,DC,RST);
+
+// Render 16 rows at a time: the TFT receives finished pixels, never a blank frame.
+class DisplayBand final : public Adafruit_GFX {
+ public:
+  static constexpr int W=160,H=128,ROWS=16,COUNT=H/ROWS;
+  DisplayBand():Adafruit_GFX(W,H){}
+  void beginBand(int y){top=y;fillScreen(BG);}
+  void drawPixel(int16_t x,int16_t y,uint16_t color) override {
+    if(x>=0&&x<W&&y>=top&&y<top+ROWS)pixels[(y-top)*W+x]=color;
+  }
+  void fillRect(int16_t x,int16_t y,int16_t w,int16_t h,uint16_t color) override {
+    const int left=max(0,int(x)), right=min(int(W),int(x)+w);
+    const int first=max(top,int(y)), last=min(top+ROWS,int(y)+h);
+    if(right<=left||last<=first)return;
+    for(int row=first;row<last;row++){
+      uint16_t* dst=pixels+(row-top)*W+left;
+      for(int col=left;col<right;col++)*dst++=color;
+    }
+  }
+  void drawFastHLine(int16_t x,int16_t y,int16_t w,uint16_t c) override {fillRect(x,y,w,1,c);}
+  void drawFastVLine(int16_t x,int16_t y,int16_t h,uint16_t c) override {fillRect(x,y,1,h,c);}
+  void fillScreen(uint16_t c) override {
+    for(auto& px:pixels)px=c;
+  }
+  void present(){
+    const int i=top/ROWS;
+    uint32_t hash=2166136261u;
+    for(auto px:pixels)hash=(hash^px)*16777619u;
+    if((sent&(1u<<i))&&hashes[i]==hash)return;
+    tft.drawRGBBitmap(0,top,pixels,W,ROWS);
+    hashes[i]=hash;
+    sent|=1u<<i;
+  }
+ private:
+  int top=0;
+  uint16_t pixels[W*ROWS];
+  uint32_t hashes[COUNT]={};
+  unsigned sent=0;
+};
+DisplayBand screen;
 Preferences prefs;
 WebServer web(80);
 struct Profile { String ssid,pass,url,token,cert; };
@@ -458,10 +498,8 @@ unsigned countItems(){
     case CONFIRM:return 2;default:return 1;
   }
 }
-void draw(){
-  repaint=false;
+void renderFrame(uint32_t frameTime){
   if(page==HOME){
-    screen.fillScreen(BG);
     if(ap){
       drawSetup();
     }else if(!wasWifi){
@@ -474,7 +512,7 @@ void draw(){
     }
     return;
   }
-  screen.fillScreen(BG);txt(5,2,title(),ST77XX_CYAN);screen.drawFastHLine(0,15,160,BORDER);
+  txt(5,2,title(),ST77XX_CYAN);screen.drawFastHLine(0,15,160,BORDER);
   if(page==SIGNAL){
     uint16_t c=rssi>=-60?ST77XX_GREEN:rssi>=-74?ST77XX_YELLOW:ST77XX_RED;
     screen.drawRoundRect(18,30,124,39,7,c);
@@ -502,7 +540,7 @@ void draw(){
       case SERVERS:
         if(i==nnodes){label=batch<0?"Проверить все":"Проверка... "+String(batch+1)+"/"+String(nnodes);break;}
         {const Node& n=nodes[i];bool selected=n.name==active;
-        int ms=millis()-n.measuredAt>180000?-2:n.ms;
+        int ms=frameTime-n.measuredAt>180000?-2:n.ms;
         String suffix=ms>=0?String(ms)+"мс":ms==-1?"нет":"--";
         label=String(selected?"> ":"  ")+n.name.substring(0,15)+" "+suffix;
         c=ms>=0?ST77XX_GREEN:ms==-1?ST77XX_RED:GRAY;
@@ -518,6 +556,15 @@ void draw(){
   if(page==TEST)txt(5,99,reasons[cursor].isEmpty()?(diagIndex>=0?"Проверка...":"Не проверено"):reasons[cursor],MUTED_TEXT);
   if(!banner.isEmpty()&&page!=TEST)txt(5,110,banner,ST77XX_YELLOW);
   else if(busy&&page!=TEST&&page!=SERVERS)txt(5,110,"Запрос...",MUTED_TEXT);
+}
+void draw(){
+  repaint=false;
+  const uint32_t frameTime=millis();
+  for(int y=0;y<DisplayBand::H;y+=DisplayBand::ROWS){
+    screen.beginBand(y);
+    renderFrame(frameTime);
+    screen.present();
+  }
 }
 void selectItem(){
   switch(page){
@@ -569,13 +616,16 @@ void setup(){
   enter.begin();back.begin();prevAB=(digitalRead(A)<<1)|digitalRead(B);
   attachInterrupt(digitalPinToInterrupt(A),rotateInput,CHANGE);
   attachInterrupt(digitalPinToInterrupt(B),rotateInput,CHANGE);
-  SPI.begin(CLK,-1,MOSI_PIN,CS);screen.initR(INITR_BLACKTAB);screen.setRotation(1);
+  SPI.begin(CLK,-1,MOSI_PIN,CS);tft.initR(INITR_BLACKTAB);tft.setRotation(1);
   prefs.begin("cudy-remote",false);
   setClock(prefs.getULong("epoch",0));
   loadProfiles();webSetup();
   inputQ=xQueueCreate(1,sizeof(Job));replyQ=xQueueCreate(1,sizeof(Answer));
   if(!inputQ||!replyQ||xTaskCreate(networkWorker,"cudyHTTPS",12288,nullptr,1,nullptr)!=pdPASS){
-    screen.fillScreen(BG);txt(8,15,"Не хватает памяти",ST77XX_RED);for(;;)delay(1000);
+    for(int y=0;y<DisplayBand::H;y+=DisplayBand::ROWS){
+      screen.beginBand(y);txt(8,15,"Не хватает памяти",ST77XX_RED);screen.present();
+    }
+    for(;;)delay(1000);
   }
   beginWiFi();
 }
@@ -590,7 +640,7 @@ void loop(){
   encoderRemainder+=raw;int step=encoderRemainder/PER_STEP;encoderRemainder%=PER_STEP;
   if(step&&!ap&&wasWifi){
     if(page==HOME){if(step>0)freshPage(MENU);}
-    else if(page!=SIGNAL){cursor=constrain(cursor+step,0,int(countItems())-1);repaint=true;}
+    else if(page!=SIGNAL){const int next=constrain(cursor+step,0,int(countItems())-1);if(next!=cursor){cursor=next;repaint=true;}}
   }
   if(cursor>=int(countItems()))cursor=int(countItems())-1;
   if(repaint&&now-lastPaint>=70){lastPaint=now;draw();}

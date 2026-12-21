@@ -35,6 +35,7 @@ unsigned nlines=0,nnotes=0,nnodes=0,lastStatus=0,lastNodes=0;
 int rssi=-50;
 constexpr int GRAY=0,BORDER=1,ST77XX_CYAN=2,ST77XX_WHITE=3,ST77XX_GREEN=4,ST77XX_YELLOW=5,ST77XX_RED=6;
 constexpr int MUTED_TEXT=7,SELECTED_BG=8,PANEL_BG=9,UI_FONT_ADVANCE=7;
+constexpr int UI_BLUE=10, UI_GREEN=11, UI_AMBER=12, UI_RED=13, UI_ERROR_BG=14;
 struct Node{String name;int ms=-2;unsigned measuredAt=0;};Node nodes[32];
 struct Wifi{String SSID(){return "TEST";} String BSSIDstr(){return "00:00:00:00:00:00";}} WiFi;
 struct Display{
@@ -46,9 +47,18 @@ struct Display{
   void drawFastVLine(int x,int y,int h,int c){fillRect(x,y,1,h,c);}
 } screen;
 std::vector<String> visible,sent;
-void txt(int x,int y,const String& s,int=0,int scale=1,int=150){assert(x>=0&&y>=0&&x<160&&y+14*scale<=128);visible.push_back(s);}
-int glyphCount(const String& s){return s.size();}
-String fitName(const String& s,int){return s;}
+void txt(int x,int y,const String& s,int=0,int scale=1,int maxw=150){
+  assert(x>=0&&y>=0&&x<160&&y+14*scale<=128&&maxw>0);
+  visible.push_back(s);
+}
+int glyphCount(const String& s){
+  return std::count_if(s.begin(),s.end(),[](unsigned char c){return (c&0xc0)!=0x80;});
+}
+bool shows(const String& name){return std::find(visible.begin(),visible.end(),name)!=visible.end();}
+void noCounters(){
+  for(auto& text:visible)for(size_t i=1;i+1<text.size();i++)
+    assert(!((text[i]=='/'||text[i]==92)&&text[i-1]>='0'&&text[i-1]<='9'&&text[i+1]>='0'&&text[i+1]<='9'));
+}
 void endAP(){ap=false;}
 void drawSetup(){}
 void note(String){}
@@ -84,6 +94,19 @@ int main(){
   backPage();assert(page==CONTROL&&cursor==2);
   backPage();assert(page==MENU&&cursor==1);
   backPage();assert(page==HOME);
+  visible.clear();renderFrame(0);assert(shows("OpenWrt")&&shows("tester"));noCounters();
+  freshPage(MENU,2);visible.clear();renderFrame(0);
+  assert(shows("Диагностика")&&shows("Серверы")&&shows("Журнал"));noCounters();
+  freshPage(TEST,2);diagIndex=-1;checks[0]=CheckResult::Passed;checks[1]=CheckResult::Passed;
+  checks[2]=CheckResult::Failed;checks[3]=checks[4]=CheckResult::Pending;
+  visible.clear();renderFrame(0);assert(shows("OK")&&shows("Сбой")&&shows("--"));noCounters();
+  nnodes=8;active="DE-01";nodes[0]={"DE-01",42,20};nodes[1]={"NL-02",65,20};
+  nodes[2]={"FI-03",-1,20};nodes[3]={"PL-04",-2,20};
+  freshPage(SERVERS,0);visible.clear();renderFrame(20);
+  assert(shows("DE-01")&&shows("42 мс")&&shows("65 мс")&&shows("Нет"));noCounters();
+  cursor=nnodes;batch=2;visible.clear();renderFrame(20);assert(shows("Проверка..."));noCounters();
+  freshPage(CONTROL,0);visible.clear();renderFrame(0);assert(shows("Работает")&&shows("Перезапустить"));noCounters();
+  freshPage(SIGNAL);rssi=-56;visible.clear();renderFrame(0);assert(shows("-56 dBm")&&shows("Хороший сигнал"));noCounters();
 }
 '''
 code=struct+section('void freshPage(', 'void setState(')+section('void startDiag(', 'void parseNodes(')+section('void background(', 'constexpr uint16_t MUTED_TEXT')+section('const char* title(', 'void draw()')+section('void selectItem(', 'void setup()')+test
@@ -93,5 +116,5 @@ with tempfile.TemporaryDirectory() as d:
     bin=Path(d)/'ui'
     subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror',str(src),'-o',str(bin)],check=True)
     subprocess.run([str(bin)],check=True)
-print('UI navigation, journal scheduling, empty state and diagnostics scenarios passed.')
+print('UI layout, navigation, journal scheduling, empty states and counter-free screens passed.')
 

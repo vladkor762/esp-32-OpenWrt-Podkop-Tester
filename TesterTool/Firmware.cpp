@@ -15,7 +15,7 @@
 constexpr int A=0,B=1,ENTER=3,BACK=4,CLK=6,MOSI_PIN=7,CS=10,RST=5,DC=20;
 constexpr unsigned MAX_NETS=6, MAX_NODES=32;
 constexpr int PER_STEP=4; // One V635A detent produces four quadrature transitions.
-constexpr int GRAY=0x6B4D, BG=0x0841, BORDER=0x32B7;
+constexpr int GRAY=0x8494, BG=0x0883, BORDER=0x29A8;
 Adafruit_ST7735 tft(&SPI,CS,DC,RST);
 
 // Render 16 rows at a time: the TFT receives finished pixels, never a blank frame.
@@ -524,8 +524,9 @@ void background(uint32_t now){
   if(page==HOME&&ready&&box&&now-lastNodes>40000){lastNodes=now;request("op=nodes");}
 }
 
-constexpr uint16_t MUTED_TEXT=0xBDF7; // Distinct from the gray status outline.
-constexpr uint16_t SELECTED_BG=0x19CD, PANEL_BG=0x10A4;
+constexpr uint16_t MUTED_TEXT=0x9D77;
+constexpr uint16_t SELECTED_BG=0x122B, PANEL_BG=0x10E5;
+constexpr uint16_t UI_BLUE=0x66BF, UI_GREEN=0x6734, UI_AMBER=0xFE0E, UI_RED=0xFC0F, UI_ERROR_BG=0x3105;
 uint8_t glyphIndex(const unsigned char*& p){
   uint16_t u=*p++;
   if(u>=0xC0&&u<0xE0&&(*p&0xC0)==0x80){uint16_t tail=*p++;u=((u&31)<<6)|(tail&63);}
@@ -537,14 +538,6 @@ int glyphCount(const String& s){
   int count=0;
   while(*cur){glyphIndex(cur);++count;}
   return count;
-}
-String fitName(const String& s,int cols){
-  if(glyphCount(s)<=cols)return s;
-  if(cols<2)return "~";
-  const auto* first=reinterpret_cast<const unsigned char*>(s.c_str());
-  const auto* cur=first;
-  for(int n=1;n<cols&&*cur;++n)glyphIndex(cur);
-  return s.substring(0,size_t(cur-first))+"~";
 }
 void drawGlyph(int x,int y,uint8_t idx,uint16_t color,int scale){
   for(int row=0;row<UI_FONT_HEIGHT;row++){
@@ -590,15 +583,29 @@ void drawSetup(){
 }
 const char* title(){
   switch(page){
-    case MENU:return "Меню";case DIAG:case TEST:return "Диагностика сети";case CONTROL:case CONFIRM:return "Управление Подкопом";
-    case SERVERS:return "Серверы";case SIGNAL:return "Уровень сигнала";case LOCAL_LOG:return "События пульта";
-    case REMOTE_LOG:return shownLog=="op=proxylog"?"Журнал Подкопа":"Журнал роутера";case LOG_MENU:return "Журнал";default:return "";
+    case MENU:return "Меню";case DIAG:case TEST:return "Диагностика";
+    case CONTROL:case CONFIRM:return "Podkop";case SERVERS:return "Серверы";
+    case SIGNAL:return "Сигнал Wi-Fi";case LOCAL_LOG:return "События";
+    case REMOTE_LOG:return shownLog=="op=proxylog"?"Журнал Подкопа":"Журнал роутера";
+    case LOG_MENU:return "Журнал";default:return "";
   }
 }
-void row(int y,bool selected,String text,uint16_t color=GRAY){
-  if(selected)screen.fillRoundRect(3,y,153,17,3,SELECTED_BG);
-  if(color!=GRAY||selected)screen.fillRect(5,y+4,2,9,color!=GRAY?color:ST77XX_CYAN);
-  txt(10,y+1,text,ST77XX_WHITE,1,140);
+void uiCenter(int y,const String& s,uint16_t color=ST77XX_WHITE,int scale=1){
+  const int w=glyphCount(s)*UI_FONT_ADVANCE*scale;
+  txt(max(8,(160-w)/2),y,s,color,scale,144);
+}
+void uiRight(int y,const String& s,uint16_t color=MUTED_TEXT,int edge=151){
+  txt(max(7,edge-glyphCount(s)*UI_FONT_ADVANCE),y,s,color);
+}
+void uiFooter(const String& left,const String& right=String()){
+  screen.drawFastHLine(7,106,146,BORDER);
+  txt(7,111,left,MUTED_TEXT,1,right.isEmpty()?146: max(42,138-UI_FONT_ADVANCE*glyphCount(right)));
+  if(!right.isEmpty())uiRight(111,right);
+}
+void row(int y,bool selected,String text,uint16_t color=GRAY,uint16_t ink=MUTED_TEXT){
+  if(selected)screen.fillRoundRect(7,y,146,16,3,SELECTED_BG);
+  if(color!=GRAY||selected)screen.fillRect(7,y+3,2,10,color!=GRAY?color:UI_BLUE);
+  txt(14,y+1,text,selected&&ink==MUTED_TEXT?ST77XX_WHITE:ink,1,136);
 }
 unsigned countItems(){
   switch(page){
@@ -608,84 +615,127 @@ unsigned countItems(){
     case CONFIRM:return 2;default:return 1;
   }
 }
+void uiDelay(unsigned frameTime,const Node* n,String& label,uint16_t& color){
+  const int ms=!n||frameTime-n->measuredAt>180000?-2:n->ms;
+  label=ms>=0?String(ms)+" мс":ms==-1?"Нет":"--";
+  color=ms>=0?UI_GREEN:ms==-1?UI_RED:MUTED_TEXT;
+}
 void renderFrame(uint32_t frameTime){
   if(page==HOME){
-    if(ap){
-      drawSetup();
-    }else if(!wasWifi){
-      txt(9,28,"Подключение к сети...");txt(9,70,"Назад 3 сек:",MUTED_TEXT);txt(9,86,"настройка Wi-Fi",MUTED_TEXT);
+    if(ap){drawSetup();}
+    else if(!wasWifi){
+      uiCenter(28,"Подключение к сети");uiCenter(70,"Назад 3 сек:",MUTED_TEXT);
+      uiCenter(86,"настройка Wi-Fi",MUTED_TEXT);
     }else{
-      // OpenWrt wordmark treatment, no third-party font or bitmap assets.
-      txt(31,9,"OpenWrt",ST77XX_CYAN,2);
-      txt(59,38,"tester",ST77XX_WHITE);
-      const String ssid=WiFi.SSID();
-      txt(max(8,(int(screen.width())-UI_FONT_ADVANCE*glyphCount(ssid))/2),60,ssid,MUTED_TEXT,1,144);
+      uiCenter(16,"OpenWrt",UI_BLUE,2);uiCenter(47,"tester");
+      screen.fillRoundRect(10,76,140,31,4,PANEL_BG);
+      screen.drawRoundRect(10,76,140,31,4,BORDER);
+      screen.fillRect(20,90,4,4,UI_GREEN);
+      txt(30,83,WiFi.SSID(),ST77XX_WHITE,1,112);
     }
     return;
   }
-  txt(5,2,title(),ST77XX_CYAN);screen.drawFastHLine(0,15,160,BORDER);
+  txt(7,4,title());screen.drawFastHLine(7,21,146,BORDER);
   if(page==SIGNAL){
-    uint16_t c=rssi>=-60?ST77XX_GREEN:rssi>=-74?ST77XX_YELLOW:ST77XX_RED;
-    screen.drawRoundRect(18,30,124,39,7,c);
-    txt(29,35,String(rssi)+" dBm",c,2);txt(5,77,WiFi.SSID());txt(5,93,WiFi.BSSIDstr(),MUTED_TEXT);
-    txt(5,110,"Назад",MUTED_TEXT);
+    const uint16_t c=rssi>=-60?UI_GREEN:rssi>=-74?UI_AMBER:UI_RED;
+    const unsigned bars=rssi>=-50?4:rssi>=-60?3:rssi>=-74?2:1;
+    screen.fillRoundRect(12,28,136,54,5,PANEL_BG);
+    screen.drawRoundRect(12,28,136,54,5,c);
+    uiCenter(32,String(rssi)+" dBm",c,2);
+    uiCenter(60,rssi>=-60?"Хороший сигнал":rssi>=-74?"Средний сигнал":"Слабый сигнал");
+    for(unsigned i=0;i<4;i++)screen.fillRoundRect(42+i*20,91,16,4,1,i<bars?c:BORDER);
+    uiFooter("Назад","2.4 ГГц");return;
+  }
+  if(page==TEST){
+    for(int i=0;i<5;i++){
+      const int y=23+i*16;
+      const bool passed=checks[i]==CheckResult::Passed, failed=checks[i]==CheckResult::Failed;
+      const uint16_t color=passed?UI_GREEN:failed?UI_RED:GRAY;
+      const char* status=passed?"OK":failed?"Сбой":diagIndex==i?"...":"--";
+      if(i==cursor)screen.fillRoundRect(7,y,146,16,3,failed?UI_ERROR_BG:SELECTED_BG);
+      else if(failed)screen.fillRoundRect(7,y,146,16,3,UI_ERROR_BG);
+      screen.fillRect(10,y+5,3,6,color);
+      txt(18,y+1,labels[i],passed||failed||diagIndex==i?ST77XX_WHITE:MUTED_TEXT,1,
+          125-UI_FONT_ADVANCE*glyphCount(status));
+      uiRight(y+1,status,color,148);
+    }
+    const String why=reasons[cursor];
+    if(!why.isEmpty())uiFooter(why);
+    else uiFooter("Назад",diagIndex>=0?"Проверка...":"");
     return;
   }
-  int top=18, visible=5;
-  if(page==SERVERS){txt(5,18,"MAIN: "+(active.isEmpty()?String("--"):active),ST77XX_YELLOW);top=33;visible=4;}
-  if(page==CONTROL){visible=3;txt(6,79,ready?(box?"sing-box запущен":"sing-box остановлен"):"Статус неизвестен",MUTED_TEXT);}
-  if(page==TEST)visible=4;
-  if(page==LOCAL_LOG||page==REMOTE_LOG)visible=5;
-  if((page==LOCAL_LOG&&!nnotes)||(page==REMOTE_LOG&&!nlines)){
-    screen.fillRoundRect(4,38,152,34,4,PANEL_BG);
+  int top=23, visible=5;
+  if(page==SERVERS){
+    screen.fillRoundRect(7,25,146,23,4,PANEL_BG);
+    screen.drawRoundRect(7,25,146,23,4,BORDER);
+    const Node* current=nullptr;
+    for(unsigned i=0;i<nnodes;i++)if(nodes[i].name==active){current=&nodes[i];break;}
+    String delay;uint16_t color;uiDelay(frameTime,current,delay,color);
+    if(active.isEmpty())txt(13,29,"Нет активного",MUTED_TEXT);
+    else{txt(13,29,active,UI_AMBER,1,126-UI_FONT_ADVANCE*glyphCount(delay));uiRight(29,delay,color,147);}
+    top=52;visible=3;
+  }
+  if(page==CONTROL){
+    top=41;visible=3;
+    const uint16_t c=ready?(podkop?UI_GREEN:UI_RED):MUTED_TEXT;
+    screen.fillRect(9,29,4,4,c);txt(19,24,ready?(podkop?"Работает":"Остановлен"):"Статус неизвестен",c);
+    // Keep the separate sing-box status visible if it disagrees with Podkop.
+    if(ready&&podkop!=box)txt(14,91,box?"sing-box запущен":"sing-box остановлен",MUTED_TEXT);
+  }
+  bool emptyLog=(page==LOCAL_LOG&&!nnotes)||(page==REMOTE_LOG&&!nlines);
+  const int count=int(countItems());
+  const int start=max(0,cursor-visible+1);
+  if(emptyLog){
+    screen.fillRoundRect(7,40,146,34,4,PANEL_BG);
     const char* empty=page==REMOTE_LOG&&logLoading?"Загрузка...":banner.isEmpty()?"Нет записей":"Нет данных";
-    txt(11,47,empty);
+    uiCenter(50,empty);
   }else{
-    const int count=int(countItems());
-    const int start=max(0,cursor-visible+1);
     if(count>visible){
-      const int height=visible*18-1;
+      const int height=visible*16-1;
       const int thumb=max(5,height*visible/count);
       const int y=top+(height-thumb)*start/(count-visible);
-      screen.drawFastVLine(158,top,height,BORDER);
-      screen.drawFastVLine(158,y,thumb,MUTED_TEXT);
+      screen.drawFastVLine(157,top,height,BORDER);screen.drawFastVLine(157,y,thumb,MUTED_TEXT);
     }
-    for(unsigned i=start;i<unsigned(count)&&int(i)<start+visible;i++){
-    String label;uint16_t c=GRAY;int y=top+(int(i)-start)*18;
-    switch(page){
-      case MENU: {const char* a[]={"Диагностика сети","Управление Подкопом","Серверы","Уровень сигнала","Журнал"};label=a[i];break;}
-      case DIAG:label="Начать проверку";break;
-      case TEST:label=labels[i];c=checks[i]==CheckResult::Passed?ST77XX_GREEN:checks[i]==CheckResult::Failed?ST77XX_RED:GRAY;break;
-      case CONTROL:
-        if(i==0)label="Перезапустить";
-        if(i==1){label=ready?(podkop?"Остановить":"Запустить"):"Статус неизвестен";c=!ready?GRAY:podkop?ST77XX_RED:ST77XX_GREEN;}
-        if(i==2){label=ready?(autostart?"Автозапуск: вкл":"Автозапуск: выкл"):"Автозапуск: ?";c=!ready?GRAY:autostart?ST77XX_GREEN:ST77XX_RED;}
-        break;
-      case CONFIRM:label=i==0?"Отмена":"Подтвердить"; c=i==1?ST77XX_YELLOW:GRAY;break;
-      case SERVERS:
-        if(i==nnodes){label=batch<0?"Проверить все":"Проверка... "+String(batch+1)+"/"+String(nnodes);break;}
-        {const Node& n=nodes[i];bool selected=n.name==active;
-        int ms=frameTime-n.measuredAt>180000?-2:n.ms;
-        String suffix=ms>=0?String(ms)+"мс":ms==-1?"нет":"--";
-        label=String(selected?"> ":"  ")+fitName(n.name,20-3-glyphCount(suffix))+" "+suffix;
-        c=ms>=0?ST77XX_GREEN:ms==-1?ST77XX_RED:GRAY;
-        if(selected)screen.fillRect(1,y+3,2,10,ST77XX_YELLOW);
-        break;}
-      case LOG_MENU:{const char* l[]={"События пульта","Журнал Подкопа","Журнал роутера"};label=l[i];break;}
-      case LOCAL_LOG:label=nnotes?notices[i]:"Пока пусто";break;
-      case REMOTE_LOG:label=nlines?routerLines[nlines-1-i]:logLoading?"Загрузка...":banner.isEmpty()?"Нет записей":"Нет данных";break;
-      default: break;
-    }
-      row(y,int(i)==cursor,label,c);
+    for(int i=start;i<count&&i<start+visible;i++){
+      String label;uint16_t color=GRAY, ink=MUTED_TEXT;
+      const int y=top+(i-start)*(page==CONTROL?18:16);
+      switch(page){
+        case MENU: {const char* a[]={"Диагностика","Управление Podkop","Серверы","Сигнал Wi-Fi","Журнал"};label=a[i];break;}
+        case DIAG:label="Начать проверку";break;
+        case CONTROL:
+          if(i==0)label="Перезапустить";
+          if(i==1){label=ready?(podkop?"Остановить":"Запустить"):"Статус неизвестен";ink=ready?(podkop?UI_RED:UI_GREEN):MUTED_TEXT;}
+          if(i==2)label=ready?(autostart?"Автозапуск: вкл":"Автозапуск: выкл"):"Автозапуск: ?";
+          break;
+        case CONFIRM:label=i==0?"Отмена":"Подтвердить";ink=i==1?UI_AMBER:MUTED_TEXT;break;
+        case SERVERS:
+          if(unsigned(i)==nnodes){label=batch<0?"Проверить все":"Проверка...";break;}
+          {
+            const Node& n=nodes[i];const bool current=n.name==active;
+            String delay;uiDelay(frameTime,&n,delay,color);
+            if(i==cursor)screen.fillRoundRect(7,y,146,16,3,SELECTED_BG);
+            screen.fillRect(10,y+5,3,5,current?UI_AMBER:color);
+            txt(19,y+1,n.name,current?UI_AMBER:ST77XX_WHITE,1,123-UI_FONT_ADVANCE*glyphCount(delay));
+            uiRight(y+1,delay,color,147);continue;
+          }
+        case LOG_MENU:{const char* l[]={"События","Журнал Подкопа","Журнал роутера"};label=l[i];break;}
+        case LOCAL_LOG:label=notices[i];ink=ST77XX_WHITE;break;
+        case REMOTE_LOG:label=routerLines[nlines-1-i];ink=ST77XX_WHITE;break;
+        default: break;
+      }
+      row(y,i==cursor,label,color,ink);
     }
   }
-  if(page==TEST)txt(5,99,reasons[cursor].isEmpty()?(diagIndex>=0?"Проверка...":"Не проверено"):reasons[cursor],MUTED_TEXT);
-  if(!banner.isEmpty()&&page!=TEST)txt(5,110,banner,ST77XX_YELLOW);
-  else if(page!=TEST){
-    const char* footer=page==SERVERS&&(wantNodes||wantBatch)?"Загрузка...":
-                       page==CONTROL&&(wantStatus||(!ready&&busy))?"Загрузка...":"Назад";
-    txt(5,110,footer,MUTED_TEXT);
+  if(!banner.isEmpty()){uiFooter(banner);return;}
+  if(page==SERVERS){
+    if(wantNodes||wantBatch)uiFooter("Загрузка...");
+    else uiFooter("Назад",start+visible<count?"Вниз ещё":"");
+    return;
   }
+  if(page==CONTROL&&(wantStatus||(!ready&&busy))){uiFooter("Загрузка...");return;}
+  const char* action=page==MENU||page==LOG_MENU?"Открыть":
+                     page==CONTROL||page==CONFIRM?"Выбрать":page==DIAG?"Начать":"";
+  uiFooter("Назад",action);
 }
 void draw(){
   repaint=false;
